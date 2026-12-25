@@ -68,3 +68,40 @@ loom {
         }
     }
 }
+
+// Optional test against a local, matching Linked Hardcore companion. Each launch
+// needs a fresh generation because the test intentionally ends the run.
+if (project.hasProperty('linkedCompanion')) {
+    def companion = file(project.property('linkedCompanion'))
+    if (!companion.isFile()) throw new GradleException("Missing Linked Hardcore companion: $companion")
+    def scenario = project.findProperty('linkedScenario') ?: 'death'
+    if (!(scenario in ['death', 'transfer', 'inactive'])) throw new GradleException("Unknown linked scenario: $scenario")
+    def peers = (project.findProperty('linkedPeers') ?: '').tokenize(File.pathSeparator).collect { file(it) }
+    peers.each { if (!it.isFile()) throw new GradleException("Missing modifier: $it") }
+    def fixture = layout.buildDirectory.dir("linked-tests/${UUID.randomUUID()}").get().asFile
+    sourceSets.gametest.java.srcDir('src/linkedTest/java')
+    sourceSets.gametest.resources.setSrcDirs(['src/linkedTest/resources'])
+    dependencies { gametestCompileOnly files(companion) }
+    loom.runs.gametest {
+        runDir fixture.absolutePath
+        vmArg "-Ddeathswap.scenario=$scenario"
+    }
+    tasks.named('runGametest') {
+        doFirst {
+            def config = new File(fixture, 'config/linkedhardcore')
+            config.mkdirs()
+            def modifier = scenario == 'inactive' ? 'none' : 'deathswap'
+            new File(config, 'modifier.json').text = groovy.json.JsonOutput.toJson([modifier: modifier])
+            if (scenario == 'inactive') {
+                // An inactive installation must not even parse its controller configuration.
+                def unused = new File(fixture, 'config/deathswap')
+                unused.mkdirs()
+                new File(unused, 'network.json').text = 'invalid'
+            }
+            copy {
+                from companion, peers
+                into new File(fixture, 'mods')
+            }
+        }
+    }
+}

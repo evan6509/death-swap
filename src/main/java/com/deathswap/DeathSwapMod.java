@@ -26,11 +26,20 @@ public final class DeathSwapMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        var loader = FabricLoader.getInstance();
+        var directory = loader.getConfigDir().resolve("deathswap");
+        if (loader.isModLoaded("linkedhardcore")) {
+            LinkedHardcore.register();
+            return;
+        }
+        if (java.nio.file.Files.exists(directory.resolve("linked.json"))) {
+            throw new IllegalStateException("Death Swap linked.json requires the Linked Hardcore companion");
+        }
         DeathSwapCommands.register();
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             try {
                 var game = new DeathSwapGame(server);
-                var config = NetworkConfig.load(FabricLoader.getInstance().getConfigDir().resolve("deathswap"));
+                var config = NetworkConfig.load(directory);
                 if (config.enabled()) NETWORKS.put(server, new NetworkRoundCoordinator(server, game, config));
                 GAMES.put(server, game);
             } catch (IOException e) { LOGGER.error("Cannot read Death Swap recovery/network data; matches are disabled", e); }

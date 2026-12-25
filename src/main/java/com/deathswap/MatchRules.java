@@ -53,7 +53,11 @@ final class MatchRules {
 
     /** One shuffled cycle gives everyone exactly one other player's location. */
     Map<UUID, UUID> destinations(Random random) {
-        var cycle = new ArrayList<>(alive);
+        return destinations(alive, random);
+    }
+
+    static Map<UUID, UUID> destinations(Collection<UUID> players, Random random) {
+        var cycle = new ArrayList<>(players);
         if (cycle.size() < 2) throw new IllegalStateException("Not enough players to swap.");
         Collections.shuffle(cycle, random);
         Map<UUID, UUID> result = new LinkedHashMap<>();

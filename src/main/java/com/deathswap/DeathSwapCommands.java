@@ -1,5 +1,6 @@
 package com.deathswap;
 
+import com.mojang.brigadier.Command;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
@@ -54,6 +55,28 @@ final class DeathSwapCommands {
                                         "Death Swap interval set to " + seconds + " seconds."), true);
                             }))));
             dispatcher.register(root);
+        });
+    }
+
+    static void registerLinked() {
+        CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {
+            var root = Commands.literal("deathswap").requires(source -> LinkedHardcore.active());
+            Command<CommandSourceStack> status = context -> {
+                var source = context.getSource();
+                var round = LinkedHardcore.round(source.getServer());
+                if (round == null) return 0;
+                source.sendSuccess(() -> Component.literal(round.status()), false);
+                return 1;
+            };
+            dispatcher.register(root.executes(status).then(Commands.literal("status").executes(status))
+                    .then(Commands.literal("swap").requires(DeathSwapCommands::operator)
+                            .executes(context -> {
+                                var source = context.getSource();
+                                var round = LinkedHardcore.round(source.getServer());
+                                if (round != null && round.swapNow()) return 1;
+                                source.sendFailure(Component.literal("Linked Death Swap is waiting or unavailable."));
+                                return 0;
+                            })));
         });
     }
 

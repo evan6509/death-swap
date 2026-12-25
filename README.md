@@ -3,7 +3,10 @@
 A server-side Fabric minigame for **Minecraft 26.2 or 26.3** and **Java 25**. Build traps,
 swap locations, and try to be the last player alive.
 
-For automatic fresh-seed rounds like Linked Hardcore, use the included
+Already running Linked Hardcore? See [Linked Hardcore modifier mode](#linked-hardcore-modifier-mode)
+for the development build. Linked Hardcore handles transfers and world resets.
+
+For a separate Death Swap network with automatic fresh-seed rounds, use the included
 [Docker setup](docs/DOCKER.md): one proxy, two or more backend servers, and one
 address for players. The first participant death ends the round and moves
 everyone to a prepared fresh world. The vacated backend regenerates while the
@@ -23,7 +26,70 @@ version and Fabric API. Minecraft 26.3 uses Fabric API `0.165.0+26.3` and the
 `+mc26.3.jar` artifact. The published v1.0.0 downloads above remain 26.2-only.
 The Docker deployment remains on 26.2. See [compatibility evidence](docs/COMPATIBILITY.md).
 
-## Playing
+## Linked Hardcore modifier mode
+
+Use a build containing this integration. The v1.0.0 download predates it.
+
+1. On both Linked Hardcore Fabric backends, install the matching Death Swap mod
+   alongside the companion. For the 26.2 stack use Java 25, Fabric API
+   0.156.0+26.2 and a companion exposing `isModifierActive`, `currentDeathGeneration` and
+   `preparePlayerDeath`. Keep the Linked Hardcore Velocity plugin and reset
+   executor. Leave the Death Swap proxy plugin and Docker supervisor out of
+   this deployment. Selector-aware Manhunt, Shared Vitals and Death Swap JARs
+   can all stay installed together. Only the selected modifier runs.
+   For a 26.3 server with all three installed, use Fabric API 0.165.0+26.3
+   and Loader 0.19.5 or newer to satisfy Shared Vitals.
+2. Start with a fresh Linked Hardcore world on each backend. Remove any enabled
+   Death Swap network configuration from this installation before boot.
+   An enabled `config/deathswap/network.json` blocks Death Swap activation
+   to prevent two controllers from driving one world.
+3. Use `/linkedhardcore modifier deathswap` to select Death Swap and
+   `/linkedhardcore modifier status` to check the current and pending choices.
+   Linked Hardcore applies changes made during play to the next fresh run.
+   With multiple modifiers installed the default is `none`. With only Death
+   Swap installed it is selected by default. On older companions without a
+   selector, Death Swap disables itself if either other modifier is present.
+   While inactive it skips commands, timers, controller configuration, world
+   state and spectator handling.
+4. Optionally put
+   `{"swapIntervalSeconds":300}` in `config/deathswap/linked.json` on both
+   backends. The interval defaults to 300 seconds and accepts 10 through 86400.
+   Keeping this file also makes a missing companion a startup error.
+5. Check `/deathswap status` after joining. The countdown runs with at least two
+   living survival players. Online players enter or leave the swap pool as
+   eligibility changes. A disconnect pauses the clock only if fewer than two
+   remain. Rejoining resumes participation without elimination. Operators can
+   force a swap with `/deathswap swap`. Standalone lifecycle commands are absent.
+
+Any player death closes the source, following Linked Hardcore's shared life
+rule even before two players arrive. The companion reports the death. Death
+Swap stops teleports and protects spectators through respawns, joins, and
+proxy-initiated waits or transfers. It never declares a winner or resets a world.
+
+The remaining clock is saved on orderly shutdown. A crash during play can
+roll the clock back to its last save or the default full interval. A transfer
+is saved immediately in the world's `deathswap-linked.json`. A restarted
+source stays closed. The normal Linked Hardcore world reset removes this file
+so the next generation starts fresh. A generation mismatch blocks startup.
+Preserve the world and check the companion and proxy journals before recovery.
+
+### Optional companion GameTests
+
+With a matching local 26.2 companion JAR, run each scenario in a fresh
+disposable fixture. The companion tests exercise server hooks without a live
+proxy or connected clients. To include both other installed modifiers, add
+`-PlinkedPeers=/path/to/manhunt.jar:/path/to/shared-vitals.jar` on Linux.
+Use selector-aware builds matching the Minecraft target. For 26.3, set
+`DEATHSWAP_MINECRAFT=26.3`, replace `-Pfabric_version=0.156.0+26.2` with
+`-Ploader_version=0.19.5` and use the 26.3 companion and peer JARs.
+
+```sh
+./gradlew --no-daemon --max-workers=1 -Pfabric_version=0.156.0+26.2 -PlinkedCompanion=/path/to/fabric-mod-0.1.0.jar -PlinkedScenario=death runGametest
+./gradlew --no-daemon --max-workers=1 -Pfabric_version=0.156.0+26.2 -PlinkedCompanion=/path/to/fabric-mod-0.1.0.jar -PlinkedScenario=transfer runGametest
+./gradlew --no-daemon --max-workers=1 -Pfabric_version=0.156.0+26.2 -PlinkedCompanion=/path/to/fabric-mod-0.1.0.jar -PlinkedScenario=inactive runGametest
+```
+
+## Standalone play
 
 Prepare a survival world and place players at their starting locations. The mod
 uses their current locations and inventories; it does not reset the world,

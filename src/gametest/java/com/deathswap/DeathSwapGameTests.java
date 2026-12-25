@@ -38,6 +38,122 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class DeathSwapGameTests {
+    public static final class SelectorFixture {
+        static String current;
+        public static boolean isModifierActive(String id) { return id.equals(current); }
+    }
+
+    @GameTest
+    public void linkedSelectionTracksStandbyChangesAndFailsSafe(GameTestHelper helper) {
+        var active = LinkedHardcore.selector(SelectorFixture.class, true);
+        for (String choice : List.of("none", "deathswap", "manhunt", "sharedvitals", "deathswap")) {
+            SelectorFixture.current = choice;
+            helper.assertTrue(active.getAsBoolean() == choice.equals("deathswap"), "Selection follows " + choice);
+        }
+        helper.assertTrue(!LinkedHardcore.selector(Object.class, true).getAsBoolean(),
+                "No selector with other modifiers stays inactive");
+        helper.assertTrue(LinkedHardcore.selector(Object.class, false).getAsBoolean(),
+                "Legacy single modifier still works");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void linkedClockPausesAndRecoversWithoutEliminatingPlayers(GameTestHelper helper) throws IOException {
+        var server = helper.getLevel().getServer();
+        var a = player(helper, 1);
+        var b = player(helper, 3);
+        var online = new java.util.ArrayList<>(List.of(a, b));
+        var file = recoveryFile(helper);
+        var round = new LinkedRound(server, file, "first", 10, id -> "first", () -> online);
+        var destination = b.position();
+        for (int i = 0; i < 100; i++) round.tick();
+        online.remove(b);
+        for (int i = 0; i < 250; i++) round.tick();
+        helper.assertTrue(!round.swapNow() && !a.isSpectator(), "Disconnect pauses without a win or mode change");
+        round.save();
+        var restarted = new LinkedRound(server, file, "first", 10, id -> "first", () -> online);
+        online.add(b);
+        for (int i = 0; i < 99; i++) restarted.tick();
+        helper.assertTrue(!a.position().equals(destination), "Remaining clock survived restart");
+        restarted.tick();
+        helper.assertTrue(a.position().equals(destination), "Reconnect resumes scheduled swaps");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void linkedDeathClosesOnlyThisGeneration(GameTestHelper helper) throws IOException {
+        var server = helper.getLevel().getServer();
+        var a = player(helper, 1);
+        var b = player(helper, 3);
+        var c = player(helper, 5);
+        var online = List.of(a, b, c);
+        var file = recoveryFile(helper);
+        var prepared = new java.util.ArrayList<UUID>();
+        var round = new LinkedRound(server, file, "first", 10, id -> {
+            helper.assertTrue(!Files.exists(file), "Death intent precedes closure");
+            prepared.add(id);
+            return "first";
+        }, () -> online);
+        round.died(a.getUUID());
+        round.died(b.getUUID());
+        round.tick();
+        helper.assertTrue(prepared.equals(List.of(a.getUUID())) && !round.swapNow(), "First death closes all swaps");
+        helper.assertTrue(online.stream().allMatch(ServerPlayer::isSpectator), "No last-survivor restoration");
+        var restarted = new LinkedRound(server, file, "first", 10, id -> "first", () -> online);
+        a.setGameMode(GameType.SURVIVAL);
+        helper.assertTrue(restarted.protect(a) && a.isSpectator() && !restarted.swapNow(), "Rejoin stays closed");
+        try {
+            new LinkedRound(server, file, "second", 10, id -> "second", () -> online);
+            throw new AssertionError("Mismatched generation accepted");
+        } catch (IOException expected) { }
+        var fresh = new LinkedRound(server, recoveryFile(helper), "second", 10, id -> "second", () -> online);
+        online.forEach(p -> p.setGameMode(GameType.SURVIVAL));
+        helper.assertTrue(fresh.swapNow(), "Fresh world starts independently");
+        fresh.transfer();
+        helper.assertTrue(!fresh.swapNow() && b.isSpectator(), "Proxy transfer closes even without a local death");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void linkedDeathRequiresMatchingDurableIntent(GameTestHelper helper) throws IOException {
+        var server = helper.getLevel().getServer();
+        var file = recoveryFile(helper);
+        var round = new LinkedRound(server, file, "world", 10, id -> "stale", List::of);
+        try {
+            round.died(UUID.randomUUID());
+            throw new AssertionError("Wrong death generation accepted");
+        } catch (IllegalStateException expected) { }
+        helper.assertTrue(!Files.exists(file), "No completion recorded without matching death intent");
+        var empty = new LinkedRound(server, file, "world", 10, id -> "world", List::of);
+        empty.died(UUID.randomUUID());
+        var restored = new LinkedRound(server, file, "world", 10, id -> "world", List::of);
+        helper.assertTrue(restored.status().contains("transfer"), "Death closes before a second player arrives");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void linkedModeRejectsCompetingController(GameTestHelper helper) throws IOException {
+        var dir = Files.createTempDirectory("deathswap-linked");
+        try {
+            helper.assertTrue(LinkedHardcore.interval(dir) == 300, "Default linked interval");
+            Files.writeString(dir.resolve("linked.json"), "{\"swapIntervalSeconds\":15}");
+            helper.assertTrue(LinkedHardcore.interval(dir) == 15, "Linked interval");
+            Files.writeString(dir.resolve("network.json"), """
+                    {"enabled":true,"serverId":"a","generationId":"abcdefab-1234-1234-1234-abcdefabcdef",
+                     "swapIntervalSeconds":10,"startCountdownSeconds":5}
+                    """);
+            try {
+                LinkedHardcore.interval(dir);
+                throw new AssertionError("Competing controller accepted");
+            } catch (IllegalStateException expected) { }
+        } finally {
+            Files.deleteIfExists(dir.resolve("network.json"));
+            Files.deleteIfExists(dir.resolve("linked.json"));
+            Files.delete(dir);
+        }
+        helper.succeed();
+    }
+
     @GameTest
     public void swapsSnapshotsAndKeepsInventories(GameTestHelper helper) {
         var a = player(helper, 1);
@@ -373,7 +489,7 @@ public final class DeathSwapGameTests {
         return player(helper, x, "Cmd" + x + UUID.randomUUID().toString().substring(0, 8));
     }
 
-    private static ServerPlayer player(GameTestHelper helper, int x) {
+    static ServerPlayer player(GameTestHelper helper, int x) {
         return player(helper, x, "DeathSwapTest" + x);
     }
 
