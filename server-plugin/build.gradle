@@ -1,0 +1,112 @@
+plugins { id 'java' }
+
+group = 'com.deathswap'
+version = '1.0.0'
+java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
+
+repositories {
+    mavenCentral()
+    maven {
+        url = 'https://hub.spigotmc.org/nexus/content/repositories/snapshots/'
+        content { includeGroup 'org.spigotmc' }
+    }
+    maven {
+        url = 'https://repo.purpurmc.org/snapshots/'
+        content { includeGroup 'org.purpurmc.purpur' }
+    }
+    maven { url = 'https://repo.papermc.io/repository/maven-public/' }
+}
+
+def platforms = [
+    Spigot262: 'org.spigotmc:spigot-api:26.2-R0.1-SNAPSHOT',
+    Spigot263: 'org.spigotmc:spigot-api:26.3-R0.1-SNAPSHOT',
+    Paper262: 'io.papermc.paper:paper-api:26.2.build.135-stable',
+    Paper263: 'io.papermc.paper:paper-api:26.3.build.278-stable',
+    Purpur262: 'org.purpurmc.purpur:purpur-api:26.2.build.2633-stable',
+    Purpur263: 'org.purpurmc.purpur:purpur-api:26.3.build.2662-stable',
+    Folia262: 'dev.folia:folia-api:26.2.build.7-beta',
+    Folia263: 'dev.folia:folia-api:26.3.build.31-stable'
+]
+
+sourceSets {
+    regions { compileClasspath += main.output }
+}
+tasks.compileJava {
+    source files('../src/main/java/com/deathswap/MatchRules.java',
+                 '../src/main/java/com/deathswap/SpectatorRecovery.java')
+}
+dependencies {
+    compileOnly platforms.Spigot262
+    regionsCompileOnly platforms.Folia262
+    testCompileOnly platforms.Spigot262
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+    testImplementation 'org.mockito:mockito-core:5.20.0'
+}
+
+processResources {
+    def pluginVersion = project.version
+    inputs.property 'version', pluginVersion
+    filesMatching('plugin.yml') { expand version: pluginVersion }
+}
+jar {
+    from sourceSets.regions.output
+    from '../LICENSE'
+}
+
+// Run the same packaged classes with just one server API on each JVM.
+platforms.each { name, coordinate ->
+    def api = configurations.create("api${name}")
+    dependencies.add(api.name, coordinate)
+    def suite = name == 'Spigot262' ? tasks.named('test') : tasks.register("test${name}", Test)
+    suite.configure {
+        exclude '**/SpigotLoaderTest.class'
+        useJUnitPlatform()
+        maxHeapSize = '192m'
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = files(sourceSets.test.output, tasks.jar, configurations.testRuntimeClasspath, api)
+        systemProperty 'platform', name
+    }
+    tasks.check { dependsOn suite }
+
+    if (name.startsWith('Spigot')) {
+        // Keep the JAR out of the parent loader. Spigot must define the plugin itself.
+        def loader = tasks.register("load${name}", Test) {
+            useJUnitPlatform()
+            maxHeapSize = '192m'
+            inputs.files(tasks.jar)
+            systemProperty 'pluginJar', tasks.jar.archiveFile.get().asFile.absolutePath
+            testClassesDirs = sourceSets.test.output.classesDirs
+            include '**/SpigotLoaderTest.class'
+            classpath = files(sourceSets.test.output, configurations.testRuntimeClasspath, api)
+        }
+        tasks.check { dependsOn loader }
+    }
+
+    if (name.startsWith('Folia')) {
+        // Test-only scheduler sources from the corresponding Folia dev bundle.
+        def bundle = configurations.create("bundle${name}")
+        dependencies.add(bundle.name, coordinate.replace('folia-api', 'dev-bundle') + '@zip')
+        def extract = tasks.register("extract${name}", Sync) {
+            from({ zipTree(bundle.singleFile) }) {
+                include 'patches/**/FoliaGlobalRegionScheduler.java', 'patches/**/FoliaRegionScheduler.java',
+                        'patches/**/FoliaEntityScheduler.java', 'patches/**/EntityScheduler.java',
+                        'patches/**/ReferenceList.java'
+                includeEmptyDirs = false
+            }
+            into layout.buildDirectory.dir("generated/${name}")
+        }
+        def fixtures = sourceSets.create("scheduler${name}") {
+            java.srcDirs('src/schedulerTest/java', extract)
+            compileClasspath += sourceSets.main.output + sourceSets.regions.output
+        }
+        def libs = configurations[fixtures.implementationConfigurationName]
+        libs.extendsFrom(configurations.testImplementation, api)
+        dependencies.add(libs.name, 'ca.spottedleaf:concurrentutil:0.0.10')
+        dependencies.add(libs.name, 'org.jetbrains:annotations:26.0.2')
+        suite.configure {
+            testClassesDirs += fixtures.output.classesDirs
+            classpath += fixtures.runtimeClasspath
+        }
+    }
+}
