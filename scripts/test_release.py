@@ -102,6 +102,17 @@ class DeploymentArchiveTests(unittest.TestCase):
                 self.assertEqual((zipped.getinfo("gradlew").external_attr >> 16) & 0o777, 0o755)
                 self.assertEqual((zipped.getinfo("docker/entrypoint.sh").external_attr >> 16) & 0o777, 0o755)
 
+    def test_distribution_template_without_root_example(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.fixture(folder)
+            (root / ".env.example").rename(root / "docker/release.env.example")
+            (root / ".env").write_text("PRIVATE=never-copy")
+            archive = create_archive(root, root / "deployment.zip", "1.0.1")
+            with ZipFile(archive) as zipped:
+                self.assertNotIn(".env", zipped.namelist())
+                self.assertNotIn(b"never-copy", zipped.read(".env.example"))
+                self.assertIn(b"DEATHSWAP_VERSION=1.0.1", zipped.read(".env.example"))
+
     def test_missing_sources_symlinks_and_wrong_version_are_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.fixture(folder)
