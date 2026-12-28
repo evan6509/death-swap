@@ -248,7 +248,7 @@ public final class DeathSwapGameTests {
         var a = commandPlayer(helper, 1); var b = commandPlayer(helper, 3); var c = commandPlayer(helper, 5);
         var server = helper.getLevel().getServer();
         var game = DeathSwapMod.game(server);
-        var dispatcher = server.getCommands().getDispatcher();
+        var dispatcher = new TestCommands(server.getCommands());
         var source = a.createCommandSourceStack().withPermission(LevelBasedPermissionSet.GAMEMASTER);
         String names = a.getPlainTextName() + " " + b.getPlainTextName();
         try {
@@ -268,9 +268,10 @@ public final class DeathSwapGameTests {
                     "Existing selector syntax still starts a match");
             for (String prefix : List.of("deathswap start " + a.getPlainTextName() + " Cmd",
                     "deathswap start " + names + " Cmd")) {
-                var suggestions = dispatcher.getCompletionSuggestions(dispatcher.parse(prefix, source)).get();
-                helper.assertTrue(suggestions.getList().stream().anyMatch(s -> s.getText().equals(c.getPlainTextName())),
-                        "Additional player names have tab completion");
+                var suggestions = dispatcher.suggestions(prefix, source).get();
+                String completed = prefix.substring(0, prefix.lastIndexOf(' ') + 1) + c.getPlainTextName();
+                helper.assertTrue(suggestions.getList().stream().anyMatch(s -> s.apply(prefix).equals(completed)),
+                        "Tab completion replaces only the final player name");
             }
         } finally {
             game.stop("Test cleanup");
@@ -287,7 +288,7 @@ public final class DeathSwapGameTests {
         creative.setGameMode(GameType.CREATIVE);
         var server = helper.getLevel().getServer();
         var game = DeathSwapMod.game(server);
-        var dispatcher = server.getCommands().getDispatcher();
+        var dispatcher = new TestCommands(server.getCommands());
         var source = a.createCommandSourceStack().withPermission(LevelBasedPermissionSet.GAMEMASTER);
         Vec3 excludedPosition = excluded.position();
         try {
@@ -315,7 +316,7 @@ public final class DeathSwapGameTests {
         var a = commandPlayer(helper, 1); var b = commandPlayer(helper, 3);
         var server = helper.getLevel().getServer();
         var game = DeathSwapMod.game(server);
-        var dispatcher = server.getCommands().getDispatcher();
+        var dispatcher = new TestCommands(server.getCommands());
         var source = a.createCommandSourceStack().withPermission(LevelBasedPermissionSet.GAMEMASTER);
         try {
             helper.assertTrue(dispatcher.execute("deathswap except " + a.getPlainTextName(), source) == 0
@@ -340,9 +341,34 @@ public final class DeathSwapGameTests {
     }
 
     @GameTest
+    public void operatorCommandTreeAndIntervalBounds(GameTestHelper helper) throws Exception {
+        var operator = player(helper, 1, "SwapOperator", true);
+        var server = helper.getLevel().getServer();
+        server.getCommands().sendCommands(operator);
+        var dispatcher = new TestCommands(server.getCommands());
+        var source = operator.createCommandSourceStack();
+        var suggestions = dispatcher.suggestions("deathswap int", source).get();
+        helper.assertTrue(suggestions.getList().stream().anyMatch(s -> s.getText().equals("interval")),
+                "Operators receive interval suggestions");
+        for (int seconds : List.of(9, 86401)) {
+            try {
+                dispatcher.execute("deathswap interval " + seconds, source);
+                throw new AssertionError("Out-of-range interval accepted: " + seconds);
+            } catch (com.mojang.brigadier.exceptions.CommandSyntaxException expected) { }
+        }
+        try {
+            helper.assertTrue(dispatcher.execute("deathswap interval 86400", source) == 1,
+                    "The maximum interval is accepted");
+        } finally {
+            dispatcher.execute("deathswap interval 300", source);
+        }
+        helper.succeed();
+    }
+
+    @GameTest
     public void commandsRequireOperatorPermission(GameTestHelper helper) throws Exception {
         var player = player(helper, 1);
-        var dispatcher = helper.getLevel().getServer().getCommands().getDispatcher();
+        var dispatcher = new TestCommands(helper.getLevel().getServer().getCommands());
         var operator = player.createCommandSourceStack().withPermission(LevelBasedPermissionSet.GAMEMASTER);
         var denied = player.createCommandSourceStack().withPermission(PermissionSet.NO_PERMISSIONS);
         helper.assertTrue(dispatcher.execute("deathswap status", denied) == 1, "Everyone can inspect status");
@@ -370,17 +396,21 @@ public final class DeathSwapGameTests {
     }
 
     private static ServerPlayer commandPlayer(GameTestHelper helper, int x) {
-        return player(helper, x, "Cmd" + x + UUID.randomUUID().toString().substring(0, 8));
+        return player(helper, x, "Cmd" + x + UUID.randomUUID().toString().substring(0, 8), false);
     }
 
     private static ServerPlayer player(GameTestHelper helper, int x) {
-        return player(helper, x, "DeathSwapTest" + x);
+        return player(helper, x, "DeathSwapTest" + x, false);
     }
 
-    private static ServerPlayer player(GameTestHelper helper, int x, String name) {
+    private static ServerPlayer player(GameTestHelper helper, int x, String name, boolean operator) {
         var server = helper.getLevel().getServer();
         var cookie = CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), name), false);
-        var player = new ServerPlayer(server, helper.getLevel(), cookie.gameProfile(), cookie.clientInformation());
+        var player = operator
+                ? new ServerPlayer(server, helper.getLevel(), cookie.gameProfile(), cookie.clientInformation()) {
+                    @Override public PermissionSet permissions() { return LevelBasedPermissionSet.GAMEMASTER; }
+                }
+                : new ServerPlayer(server, helper.getLevel(), cookie.gameProfile(), cookie.clientInformation());
         var connection = new Connection(PacketFlow.SERVERBOUND);
         var channel = new EmbeddedChannel(connection);
         server.getPlayerList().placeNewPlayer(connection, player, cookie);

@@ -9,7 +9,7 @@
   "environment": "*",
   "entrypoints": { "main": ["com.deathswap.DeathSwapMod"] },
   "depends": {
-    "fabricloader": ">=0.19.3",
+    "fabricloader": ">=${fabricLoader}",
     "minecraft": "${minecraft}",
     "java": ">=25",
     "fabric-api": ">=${fabricApi}"

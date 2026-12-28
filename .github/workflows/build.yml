@@ -67,12 +67,6 @@ jobs:
         uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
         with:
           cache-provider: basic
-      - name: Test release helpers
-        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
-      - name: Test release helpers with Minecraft 26.3 selection
-        env:
-          DEATHSWAP_MINECRAFT: '26.3'
-        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
       - name: Test Docker rotation controller
         run: python3 -m unittest discover -s docker -p 'test_*.py' -v
       - name: Validate Docker Compose configuration
@@ -82,19 +76,17 @@ jobs:
         run: docker compose config --quiet
       - name: Check entrypoint shell syntax
         run: sh -n docker/entrypoint.sh
-      # Sequential builds: the proxy project is shared. Preserve both mod outputs.
-      - name: Build and test Minecraft 26.2 and Velocity
-        run: ./gradlew --no-daemon --max-workers=1 --project-cache-dir .gradle/26.2 clean build runGametest
-      - name: Verify Fabric mod
-        run: python3 scripts/verify_mod_jar.py
-      - name: Build and test Minecraft 26.3 and Velocity
-        env:
-          DEATHSWAP_MINECRAFT: '26.3'
-        run: ./gradlew --no-daemon --max-workers=1 --project-cache-dir .gradle/26.3 clean build runGametest
-      - name: Verify Fabric mod for Minecraft 26.3
-        env:
-          DEATHSWAP_MINECRAFT: '26.3'
-        run: python3 scripts/verify_mod_jar.py
+      # The proxy output is shared. Build 26.2 first because its clean removes build/.
+      - name: Build and test each Minecraft target and Velocity
+        run: |
+          for target in 26.2 26.3 26.4 26.4.1; do
+            echo "::group::Minecraft $target"
+            export DEATHSWAP_MINECRAFT="$target"
+            python3 -m unittest discover -s scripts -p 'test_*.py' -v
+            ./gradlew --no-daemon --max-workers=1 --project-cache-dir ".gradle/$target" clean build runGametest
+            python3 scripts/verify_mod_jar.py
+            echo "::endgroup::"
+          done
       - name: Verify Velocity plugin
         run: python3 scripts/verify_proxy_jar.py
       - name: Package Fabric, Velocity, and Docker artifacts
@@ -114,9 +106,9 @@ jobs:
           path: |
             build/gametest-results.xml
             build/gametest/logs/latest.log
-            build/26.3/gametest-results.xml
-            build/26.3/gametest/logs/latest.log
-            build/26.3/reports/
+            build/26.*/gametest-results.xml
+            build/26.*/gametest/logs/latest.log
+            build/26.*/reports/
             build/reports/
             velocity-plugin/build/reports/
           if-no-files-found: ignore

@@ -105,34 +105,27 @@ class ArtifactSafetyTests(unittest.TestCase):
         root = fixtures.DeploymentArchiveTests().fixture(folder)
         # Small class headers exercise metadata and artifact verification without Java compilation.
         bytecode = b"\xca\xfe\xba\xbe\x00\x00\x00\x45"
-        metadata = dict(id="deathswap", version="1.0.1+mc26.2",
-                        depends=dict(minecraft="26.2", java=">=25", fabricloader=">=0.19.3", **{"fabric-api": ">=0.154.2"}),
-                        entrypoints=dict(main=["com.deathswap.DeathSwapMod"]))
-        for directory, filename, resource, info, classes in [
-            ("build/libs", "death-swap-1.0.1+mc26.2.jar", "fabric.mod.json", metadata,
-             ["com/deathswap/DeathSwapMod.class", "com/deathswap/DeathSwapGame.class"]),
-            ("velocity-plugin/build/libs", "death-swap-proxy-1.0.1.jar", "velocity-plugin.json",
-             dict(id="deathswap-network", version="1.0.1", main="com.deathswap.proxy.DeathSwapProxyPlugin"),
-             ["com/deathswap/proxy/DeathSwapProxyPlugin.class", "com/deathswap/proxy/RoundController.class"])]:
-            output = root / directory / filename
+
+        def fixture_jar(output, resource, info, classes):
             output.parent.mkdir(parents=True, exist_ok=True)
             with ZipFile(output, "w") as archive:
                 archive.writestr(resource, json.dumps(info))
                 archive.writestr("LICENSE", "MIT fixture")
                 for name in classes:
                     archive.writestr(name, bytecode)
-        original = root / "build/libs/death-swap-1.0.1+mc26.2.jar"
-        destination = root / "build/26.3/libs/death-swap-1.0.1+mc26.3.jar"
-        destination.parent.mkdir(parents=True)
-        with ZipFile(original) as source, ZipFile(destination, "w") as archive:
-            for name in source.namelist():
-                content = source.read(name)
-                if name == "fabric.mod.json":
-                    data = json.loads(content)
-                    data["version"] = "1.0.1+mc26.3"
-                    data["depends"].update(minecraft="26.3", **{"fabric-api": ">=0.165.0"})
-                    content = json.dumps(data)
-                archive.writestr(name, content)
+
+        for target, (api, loader) in fixtures.EXPECTED_TARGETS.items():
+            libs = root / ("build/libs" if target == "26.2" else f"build/{target}/libs")
+            metadata = dict(id="deathswap", version=f"1.0.1+mc{target}",
+                            depends={"minecraft": target, "java": ">=25", "fabricloader": ">=" + loader,
+                                     "fabric-api": ">=" + api},
+                            entrypoints=dict(main=["com.deathswap.DeathSwapMod"]))
+            fixture_jar(libs / f"death-swap-1.0.1+mc{target}.jar", "fabric.mod.json", metadata,
+                        ["com/deathswap/DeathSwapMod.class", "com/deathswap/DeathSwapGame.class",
+                         "com/deathswap/CommandArguments.class"])
+        fixture_jar(root / "velocity-plugin/build/libs/death-swap-proxy-1.0.1.jar", "velocity-plugin.json",
+                    dict(id="deathswap-network", version="1.0.1", main="com.deathswap.proxy.DeathSwapProxyPlugin"),
+                    ["com/deathswap/proxy/DeathSwapProxyPlugin.class", "com/deathswap/proxy/RoundController.class"])
         return root
 
     def test_staging_checks_required_deliverables_and_excludes_sources_and_secrets(self):
@@ -142,12 +135,12 @@ class ArtifactSafetyTests(unittest.TestCase):
             (root / "build/libs/death-swap-1.0.1+mc26.2-sources.jar").write_bytes(b"sources fixture")
             output = root / "build/release"
             assets = stage(root, output, "1.0.1")
-            self.assertEqual(len(assets), 4)
-            self.assertEqual(len(verify(output, "1.0.1")[0]), 4)
-            with ZipFile(assets[2]) as archive:
+            self.assertEqual(len(assets), 6)
+            self.assertEqual(len(verify(output, "1.0.1")[0]), 6)
+            with ZipFile(output / "death-swap-docker-1.0.1+mc26.2.zip") as archive:
                 self.assertNotIn(".env", archive.namelist())
                 self.assertIn(b"mod_version=1.0.1", archive.read("gradle.properties"))
-            assets[1].unlink()
+            (output / "death-swap-proxy-1.0.1.jar").unlink()
             with self.assertRaisesRegex(ValueError, "exact release assets"):
                 verify(output, "1.0.1")
 
@@ -157,7 +150,8 @@ class ArtifactSafetyTests(unittest.TestCase):
             mod_dir, proxy_dir = root / "build/libs", root / "velocity-plugin/build/libs"
             for directory, verifier in [
                     (mod_dir, partial(verify_mod, minecraft="26.2")),
-                    (root / "build/26.3/libs", partial(verify_mod, minecraft="26.3")),
+                    *((root / f"build/{target}/libs", partial(verify_mod, minecraft=target))
+                      for target in fixtures.EXPECTED_TARGETS if target != "26.2"),
                     (proxy_dir, verify_proxy)]:
                 jar = next(directory.glob("*.jar"))
                 original = jar.read_bytes()

@@ -6,10 +6,10 @@ import com.mojang.brigadier.context.CommandContext;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.PermissionCheck;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.level.GameType;
 
@@ -19,34 +19,33 @@ import java.util.List;
 final class DeathSwapCommands {
     static void register() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {
+            var operator = Commands.<CommandSourceStack>hasPermission(
+                    new PermissionCheck.Require(Permissions.COMMANDS_GAMEMASTER));
             var root = Commands.literal("deathswap")
                     .executes(DeathSwapCommands::status)
                     .then(Commands.literal("status").executes(DeathSwapCommands::status));
-            root.then(Commands.literal("start").requires(DeathSwapCommands::operator)
+            root.then(Commands.literal("start").requires(operator)
                     .executes(context -> executeStandalone(context, game -> game.start(
                             eligiblePlayers(context.getSource()))))
                     .then(Commands.argument("players", EntityArgument.players())
                             .executes(context -> startSelected(context, false))
-                            .then(Commands.argument("additionalPlayers", StringArgumentType.greedyString())
-                                    .suggests((context, builder) -> SharedSuggestionProvider.suggest(
-                                            context.getSource().getOnlinePlayerNames(),
-                                            builder.createOffset(builder.getInput().lastIndexOf(' ') + 1)))
+                            .then(CommandArguments.additionalPlayers()
                                     .executes(context -> startSelected(context, true)))));
-            root.then(Commands.literal("except").requires(DeathSwapCommands::operator)
+            root.then(Commands.literal("except").requires(operator)
                     .then(Commands.argument("excluded", EntityArgument.player()).executes(context -> {
                         var excluded = EntityArgument.getPlayer(context, "excluded");
                         return executeStandalone(context, game -> game.start(eligiblePlayers(context.getSource())
                                 .stream().filter(player -> !player.getUUID().equals(excluded.getUUID())).toList()));
                     })));
-            root.then(Commands.literal("stop").requires(DeathSwapCommands::operator)
+            root.then(Commands.literal("stop").requires(operator)
                     .executes(context -> executeStandalone(context, game -> {
                         if (!game.running()) throw new IllegalStateException("No Death Swap match is running.");
                         game.stop("Match stopped by an operator.");
                     })));
-            root.then(Commands.literal("swap").requires(DeathSwapCommands::operator)
+            root.then(Commands.literal("swap").requires(operator)
                     .executes(context -> execute(context, DeathSwapGame::swapNow)));
-            root.then(Commands.literal("interval").requires(DeathSwapCommands::operator)
-                    .then(Commands.argument("seconds", IntegerArgumentType.integer(10, 86400))
+            root.then(Commands.literal("interval").requires(operator)
+                    .then(Commands.argument("seconds", CommandArguments.integer(10, 86400))
                             .executes(context -> executeStandalone(context, game -> {
                                 int seconds = IntegerArgumentType.getInteger(context, "seconds");
                                 game.setInterval(seconds);
@@ -55,10 +54,6 @@ final class DeathSwapCommands {
                             }))));
             dispatcher.register(root);
         });
-    }
-
-    private static boolean operator(CommandSourceStack source) {
-        return source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
     }
 
     private static List<ServerPlayer> eligiblePlayers(CommandSourceStack source) {

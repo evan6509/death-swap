@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from release_version import parse_version, stable_releases, tag_commit
+from verify_mod_jar import TARGETS
 from verify_release_assets import verify
 
 
@@ -77,20 +78,18 @@ def commit_notes(previous, commit, repository):
     return "\n".join(bullets)
 
 
-def write_changelog(path, version, assets, metadata, notes, repository, commit, commits):
-    jar, plugin, deployment, mod263 = assets
-    depends = metadata["depends"]
-    requirements = ", ".join(f"{name} `{depends[key]}`" for key, name in (
-        ("minecraft", "Minecraft"), ("fabricloader", "Fabric Loader"),
-        ("fabric-api", "Fabric API"), ("java", "Java")))
+def write_changelog(path, version, assets, notes, repository, commit, commits):
+    *mods, plugin, deployment = assets
+    rows = "\n".join(
+        f"| {target} | `{jar.name}` | `{deps.api}+{target}` | `>={deps.loader}` |"
+        for jar, (target, deps) in zip(mods, TARGETS.items(), strict=True))
     path.write_text(
         f"# Death Swap {version}\n\n{notes.strip()}\n\n"
         f"## Commits\n\n{commits}\n\n"
-        f"## Install\n\nDownload `{jar.name}` and put it in the server's `mods` folder.\n\n"
-        f"Requirements for the 26.2 JAR: {requirements}.\n\n"
-        f"For Minecraft 26.3, download `{mod263.name}` instead, with Fabric API "
-        f"`0.165.0+26.3`, Fabric Loader `>=0.19.3`, and Java `>=25`. "
-        f"Each mod JAR requires its exact Minecraft version.\n\n"
+        f"## Install\n\nUse Java 25. Install only the JAR and Fabric API matching your server's "
+        f"exact Minecraft version in its `mods` folder.\n\n"
+        f"| Minecraft | Death Swap | Fabric API | Fabric Loader |\n"
+        f"| --- | --- | --- | --- |\n{rows}\n\n"
         f"For automatic fresh worlds on Minecraft 26.2, use `{deployment.name}`. Extract it, copy `.env.example` "
         f"to `.env`, accept the Minecraft EULA and set a private forwarding secret there, "
         f"then run `./docker/compose.py up -d --build`. "
@@ -134,7 +133,7 @@ def main():
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if head != commit:
         raise ValueError("Checkout differs from triggering commit")
-    build_assets, metadata = verify(directory, version)
+    build_assets, _ = verify(directory, version)
     pages = json.loads(gh("api", f"repos/{repository}/releases?per_page=100", "--paginate", "--slurp"))
     releases = [release for page in pages for release in page]
     matches = [release for release in releases if release["tag_name"] == tag]
@@ -160,14 +159,14 @@ def main():
         args += ["-f", f"previous_tag_name={previous}"]
     notes = json.loads(gh(*args))["body"]
     changelog = directory / "CHANGELOG.md"
-    write_changelog(changelog, version, build_assets, metadata, notes, repository, commit,
+    write_changelog(changelog, version, build_assets, notes, repository, commit,
                     commit_notes(previous, commit, repository))
     checksums = directory / "SHA256SUMS"
     checksums.write_text("".join(
         f"{hashlib.sha256(asset.read_bytes()).hexdigest()}  {asset.name}\n"
         for asset in [*build_assets, changelog]), encoding="utf-8")
     assets = [*build_assets, changelog, checksums]
-    title = f"Death Swap {version} (Minecraft 26.2 / 26.3)"
+    title = f"Death Swap {version} (Minecraft {' / '.join(TARGETS)})"
     ensure_tag(repository, tag, commit)
     if existing is None:
         gh("release", "create", tag, *(str(asset) for asset in assets), "--repo", repository,
@@ -192,7 +191,7 @@ def main():
     print(f"Published: {url}")
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-            summary.write(f"Published [{tag}]({url}) with the Fabric mod, Velocity plugin, "
+            summary.write(f"Published [{tag}]({url}) with the Fabric mods, Velocity plugin, "
                           "Docker source bundle, changelog, and checksums.\n")
 
 

@@ -20,6 +20,19 @@ from verify_release_assets import verify_checksums
 
 COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
+EXPECTED_TARGETS = {
+    "26.2": ("0.154.2", "0.19.3"),
+    "26.3": ("0.165.0", "0.19.3"),
+    "26.4": ("0.169.4", "0.20.1"),
+    "26.4.1": ("0.170.1", "0.20.1"),
+}
+
+
+def release_names(version="1.0.0"):
+    return [f"death-swap-{version}+mc{target}.jar" for target in EXPECTED_TARGETS] + [
+        f"death-swap-proxy-{version}.jar", f"death-swap-docker-{version}+mc26.2.zip",
+        "CHANGELOG.md", "SHA256SUMS",
+    ]
 
 
 def release(tag, target=OTHER_COMMIT, draft=False, prerelease=False):
@@ -132,15 +145,9 @@ class PublicationTests(unittest.TestCase):
                         version="1.0.0", unexpected_download=False, main_commit=COMMIT,
                         missing_download=None, download_failure=False):
         directory = Path(folder)
-        jar = directory / f"death-swap-{version}+mc26.2.jar"
-        jar.write_bytes(b"verified installable jar fixture")
-        plugin = directory / f"death-swap-proxy-{version}.jar"
-        plugin.write_bytes(b"verified velocity plugin fixture")
-        deployment = directory / f"death-swap-docker-{version}+mc26.2.zip"
-        deployment.write_bytes(b"verified docker deployment fixture")
-        mod263 = directory / f"death-swap-{version}+mc26.3.jar"
-        mod263.write_bytes(b"verified 26.3 jar fixture")
-        build_assets = [jar, plugin, deployment, mod263]
+        build_assets = [directory / name for name in release_names(version)[:-2]]
+        for asset in build_assets:
+            asset.write_bytes(f"verified fixture {asset.name}".encode())
         metadata = dict(version=f"{version}+mc26.2", depends={"minecraft": "26.2", "fabricloader": ">=0.19.3",
                                                       "fabric-api": ">=0.154.2", "java": ">=25"})
         calls = []
@@ -225,14 +232,19 @@ class PublicationTests(unittest.TestCase):
             self.assertIn("death-swap-proxy-1.0.0.jar", " ".join(creation))
             self.assertIn("death-swap-docker-1.0.0+mc26.2.zip", " ".join(creation))
             checksums = (Path(folder) / "SHA256SUMS").read_text()
-            self.assertEqual(len(checksums.splitlines()), 5)
+            self.assertEqual(len(checksums.splitlines()), len(release_names()) - 1)
             self.assertIn("death-swap-proxy", checksums)
             self.assertIn("death-swap-docker", checksums)
-            self.assertIn("death-swap-1.0.0+mc26.3.jar", (Path(folder) / "CHANGELOG.md").read_text())
-            self.assertIn("0.165.0+26.3", (Path(folder) / "CHANGELOG.md").read_text())
+            notes = (Path(folder) / "CHANGELOG.md").read_text()
+            for target, (api, loader) in EXPECTED_TARGETS.items():
+                name = f"death-swap-1.0.0+mc{target}.jar"
+                self.assertIn(name, checksums)
+                self.assertIn(name, " ".join(creation))
+                self.assertIn(f"| {target} | `{name}` | `{api}+{target}` | `>={loader}` |", notes)
+            self.assertIn(" / ".join(EXPECTED_TARGETS), creation[creation.index("--title") + 1])
 
     def test_corrupt_download_is_not_published(self):
-        for asset in (1, 2, 3, 4):
+        for asset in range(1, len(release_names()) + 1):
             with self.subTest(asset=asset), tempfile.TemporaryDirectory() as folder:
                 with self.assertRaisesRegex(ValueError, "differs from the build"):
                     self.run_publication(folder, corrupt=asset)
@@ -284,9 +296,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_published_rerun_does_not_modify_assets(self):
         existing = release("v1.0.0", COMMIT)
-        existing["assets"] = [dict(name=name, state="uploaded") for name in
-                              ["death-swap-1.0.0+mc26.2.jar", "death-swap-proxy-1.0.0.jar",
-                               "death-swap-docker-1.0.0+mc26.2.zip", "death-swap-1.0.0+mc26.3.jar", "CHANGELOG.md", "SHA256SUMS"]]
+        existing["assets"] = [dict(name=name, state="uploaded") for name in release_names()]
         with tempfile.TemporaryDirectory() as folder:
             calls = self.run_publication(folder, existing=existing, releases=[release("v1.0.1")])
             self.assertEqual([call[:2] for call in calls if call[0] == "release"],
@@ -297,10 +307,9 @@ class PublicationTests(unittest.TestCase):
 
     def test_published_rerun_rejects_corruption_missing_and_extra_downloads(self):
         existing = release("v1.0.0", COMMIT)
-        names = ["death-swap-1.0.0+mc26.2.jar", "death-swap-proxy-1.0.0.jar",
-                 "death-swap-docker-1.0.0+mc26.2.zip", "death-swap-1.0.0+mc26.3.jar", "CHANGELOG.md", "SHA256SUMS"]
+        names = release_names()
         existing["assets"] = [dict(name=name, state="uploaded") for name in names]
-        cases = [dict(corrupt=index) for index in range(1, 7)]
+        cases = [dict(corrupt=index) for index in range(1, len(names) + 1)]
         cases += [dict(missing_download=name) for name in names]
         cases += [dict(unexpected_download=True)]
         for options in cases:
@@ -312,9 +321,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_published_rerun_download_failure_fails_without_mutation(self):
         existing = release("v1.0.0", COMMIT)
-        existing["assets"] = [dict(name=name, state="uploaded") for name in
-                              ["death-swap-1.0.0+mc26.2.jar", "death-swap-proxy-1.0.0.jar",
-                               "death-swap-docker-1.0.0+mc26.2.zip", "death-swap-1.0.0+mc26.3.jar", "CHANGELOG.md", "SHA256SUMS"]]
+        existing["assets"] = [dict(name=name, state="uploaded") for name in release_names()]
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(subprocess.CalledProcessError):
                 self.run_publication(folder, existing=existing, download_failure=True)

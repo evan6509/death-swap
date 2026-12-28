@@ -24,11 +24,14 @@ REQUIRED_FILES = {
     "docs/DOCKER.md",
     "src/main/resources/fabric.mod.json",
     "src/main/java/com/deathswap/DeathSwapMod.java",
+    "src/mc26.2/main/java/com/deathswap/CommandArguments.java",
     "velocity-plugin/src/main/java/com/deathswap/proxy/DeathSwapProxyPlugin.java",
     "docker/compose.py",
 }
 SOURCE_PREFIXES = (
     "src/main/java/", "src/gametest/java/", "src/test/java/",
+    "src/mc26.2/main/java/", "src/mc26.2/gametest/java/",
+    "src/mc26.4/main/java/", "src/mc26.4/gametest/java/",
     "velocity-plugin/src/main/java/", "velocity-plugin/src/test/java/",
 )
 RESOURCE_PREFIXES = ("src/main/resources/", "src/gametest/resources/", "velocity-plugin/src/main/resources/")

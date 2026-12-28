@@ -14,8 +14,9 @@ alone pauses the active match rather than generating another seed. Late joiners
 observe until the next round. Ordinary server restarts preserve each world's
 seed; only an authorized round reset changes it.
 
-The standalone mod also has a 26.3 build. This deployment bundle and its
-forwarding dependencies remain pinned to 26.2; see [COMPATIBILITY.md](COMPATIBILITY.md).
+The standalone mod also has 26.3, 26.4, and 26.4.1 builds. This deployment
+bundle and its forwarding dependencies remain pinned to 26.2.
+See [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Start
 

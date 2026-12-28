@@ -4,12 +4,28 @@ import json
 import os
 from pathlib import Path
 import sys
+from typing import NamedTuple
 import zipfile
 
 from release_version import parse_version, properties
 
 
-TARGETS = {"26.2": "0.154.2", "26.3": "0.165.0"}
+class FabricTarget(NamedTuple):
+    api: str
+    loader: str
+
+
+# Check the built metadata independently of Gradle's selected properties.
+TARGETS = {
+    "26.2": FabricTarget("0.154.2", "0.19.3"),
+    "26.3": FabricTarget("0.165.0", "0.19.3"),
+    "26.4": FabricTarget("0.169.4", "0.20.1"),
+    "26.4.1": FabricTarget("0.170.1", "0.20.1"),
+}
+
+
+def mod_directory(minecraft):
+    return Path("build/libs") if minecraft == "26.2" else Path("build") / minecraft / "libs"
 
 
 def verify(directory=None, version=None, minecraft=None):
@@ -18,7 +34,7 @@ def verify(directory=None, version=None, minecraft=None):
     if minecraft not in TARGETS:
         raise ValueError(f"Unsupported Minecraft target: {minecraft}")
     if directory is None:
-        directory = "build/libs" if minecraft == "26.2" else f"build/{minecraft}/libs"
+        directory = mod_directory(minecraft)
     version = version or os.environ.get("DEATHSWAP_VERSION", props["mod_version"])
     parse_version(version)
     expected = f"{version}+mc{minecraft}"
@@ -32,16 +48,17 @@ def verify(directory=None, version=None, minecraft=None):
         metadata = json.loads(archive.read("fabric.mod.json"))
         if (metadata["id"] != "deathswap" or metadata["version"] != expected
                 or metadata["depends"]["minecraft"] != minecraft
-                or metadata["depends"].get("fabricloader") != ">=0.19.3"
-                or metadata["depends"].get("fabric-api") != ">=" + TARGETS[minecraft]
+                or metadata["depends"].get("fabricloader") != ">=" + TARGETS[minecraft].loader
+                or metadata["depends"].get("fabric-api") != ">=" + TARGETS[minecraft].api
                 or metadata["depends"]["java"] != ">=25"
                 or metadata["entrypoints"]["main"] != ["com.deathswap.DeathSwapMod"]):
             raise ValueError("Incorrect Fabric identity, embedded version, entrypoint, or target")
-        required = {"LICENSE", "com/deathswap/DeathSwapMod.class", "com/deathswap/DeathSwapGame.class"}
+        required = {"LICENSE", "com/deathswap/DeathSwapMod.class", "com/deathswap/DeathSwapGame.class",
+                    "com/deathswap/CommandArguments.class"}
         if not required <= set(names) or any(not archive.read(name) for name in required):
             raise ValueError("Missing or empty production files")
         for name in names:
-            if name.endswith(("Test.class", "Tests.class")):
+            if name.endswith(("Test.class", "Tests.class")) or name.startswith("com/deathswap/TestCommands"):
                 raise ValueError("Test code leaked into mod")
             if name.endswith(".class"):
                 data = archive.read(name)
