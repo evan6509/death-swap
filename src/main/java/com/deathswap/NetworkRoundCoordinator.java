@@ -1,11 +1,15 @@
 package com.deathswap;
 
 import com.google.gson.JsonObject;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.Vec3;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -54,7 +58,8 @@ final class NetworkRoundCoordinator {
         var usedFile = config.directory().resolve("used.json");
         if (Files.exists(usedFile)) {
             try {
-                var saved = NetworkFiles.read(usedFile);
+                // Only the private checkpoint contains held positions for up to 1,024 players.
+                var saved = NetworkFiles.read(usedFile, 1024 * 1024);
                 requireIdentity(saved);
                 state = NetworkFiles.text(saved, "state");
                 if (!Set.of("waiting", "prepared", "running", "ended", "resetting").contains(state)) {
@@ -65,6 +70,7 @@ final class NetworkRoundCoordinator {
                 commandId = optionalUuid(saved, "commandId");
                 resetRequestId = optionalUuid(saved, "resetRequestId");
                 participants.addAll(NetworkFiles.roster(saved));
+                if (state.equals("prepared") && saved.has("origins")) readOrigins(server, saved);
                 swapIntervalSeconds = NetworkFiles.integer(saved, "swapIntervalSeconds");
                 if (roundId == null || swapIntervalSeconds < 10 || swapIntervalSeconds > 86400
                         || state.equals("resetting") && resetRequestId == null) {
@@ -116,7 +122,7 @@ final class NetworkRoundCoordinator {
         } else if (state.equals("prepared")) {
             hold(List.of(player));
         } else {
-            game.spectate(player);
+            protect(List.of(player));
         }
     }
 
@@ -130,8 +136,11 @@ final class NetworkRoundCoordinator {
         if (failed || state.equals("stopped")) return;
         ticks++;
         try {
-            readControl();
-            if (state.equals("ended") && online.get().isEmpty()) readReset();
+            // Poll up to four times a second. Joins also check immediately.
+            if (ticks % 5 == 1) {
+                readControl();
+                if (state.equals("ended") && online.get().isEmpty()) readReset();
+            }
             switch (state) {
                 case "ready" -> {
                     game.setPaused(true);
@@ -242,7 +251,7 @@ final class NetworkRoundCoordinator {
         var players = online.get().stream().filter(DeathSwapGame::connected).toList();
         var roster = players.stream().filter(p -> participants.contains(p.getUUID())).toList();
         var observers = players.stream().filter(p -> !participants.contains(p.getUUID()) && p.isAlive()).toList();
-        game.spectateAll(observers);
+        if (!protect(observers)) return;
         if (roster.size() != participants.size()) {
             game.setPaused(true);
             if (hold(roster)) game.setManagedStatus("Round paused; waiting for its disconnected players to reconnect.");
@@ -255,10 +264,40 @@ final class NetworkRoundCoordinator {
 
     private boolean hold(List<ServerPlayer> roster) {
         var living = roster.stream().filter(ServerPlayer::isAlive).toList();
-        for (var player : living) holds.computeIfAbsent(player.getUUID(), id -> PlayerSwapper.Location.capture(player));
-        if (game.spectateAll(living)) return true;
+        boolean checkpoint = false;
+        for (var player : living) {
+            var id = player.getUUID();
+            if (!holds.containsKey(id)) {
+                holds.put(id, PlayerSwapper.Location.capture(player));
+                checkpoint |= state.equals("prepared") && participants.contains(id);
+            }
+        }
+        if (checkpoint) {
+            // Save trusted arrival positions before granting spectator movement.
+            try { persistUsed(); }
+            catch (IOException e) {
+                fail(e);
+                disconnectUnprotected(living);
+                return false;
+            }
+        }
+        return protect(living);
+    }
+
+    private boolean protect(List<ServerPlayer> players) {
+        if (game.spectateAll(players)) return true;
+        game.setPaused(true);
         game.setManagedStatus("Waiting for spectator recovery storage. Check the server log.");
+        disconnectUnprotected(players);
         return false;
+    }
+
+    private static void disconnectUnprotected(List<ServerPlayer> players) {
+        for (var player : players) {
+            if (player.gameMode() != GameType.SPECTATOR) {
+                player.connection.disconnect(Component.literal("Unable to enter spectator mode safely. Please reconnect later."));
+            }
+        }
     }
 
     private boolean release(List<ServerPlayer> roster) {
@@ -298,7 +337,7 @@ final class NetworkRoundCoordinator {
     }
 
     private void holdPlayers() {
-        game.spectateAll(livingPlayers());
+        protect(livingPlayers());
     }
 
     private ServerPlayer respawn(ServerPlayer player) {
@@ -399,7 +438,52 @@ final class NetworkRoundCoordinator {
         return value;
     }
 
-    private void persistUsed() throws IOException { NetworkFiles.write(config.directory().resolve("used.json"), identity()); }
+    private void persistUsed() throws IOException {
+        var saved = identity();
+        if (state.equals("prepared")) {
+            var origins = new JsonObject();
+            for (UUID id : participants) {
+                var origin = holds.get(id);
+                if (origin == null) continue;
+                var value = new JsonObject();
+                value.addProperty("dimension", origin.level().dimension().identifier().toString());
+                value.addProperty("x", origin.position().x);
+                value.addProperty("y", origin.position().y);
+                value.addProperty("z", origin.position().z);
+                value.addProperty("yaw", origin.yaw());
+                value.addProperty("pitch", origin.pitch());
+                value.addProperty("vx", origin.velocity().x);
+                value.addProperty("vy", origin.velocity().y);
+                value.addProperty("vz", origin.velocity().z);
+                value.addProperty("fallDistance", origin.fallDistance());
+                origins.add(id.toString(), value);
+            }
+            saved.add("origins", origins);
+        }
+        NetworkFiles.write(config.directory().resolve("used.json"), saved);
+    }
+
+    private void readOrigins(MinecraftServer server, JsonObject saved) {
+        if (!saved.get("origins").isJsonObject()) throw new IllegalArgumentException("Invalid prepared origins");
+        for (var entry : saved.getAsJsonObject("origins").entrySet()) {
+            var id = UUID.fromString(entry.getKey());
+            if (!participants.contains(id) || !entry.getValue().isJsonObject()) {
+                throw new IllegalArgumentException("Unexpected prepared origin");
+            }
+            var value = entry.getValue().getAsJsonObject();
+            var dimension = NetworkFiles.text(value, "dimension");
+            var key = Identifier.tryParse(dimension);
+            var level = key == null ? null : server.getLevel(ResourceKey.create(Registries.DIMENSION, key));
+            if (level == null) {
+                throw new IllegalArgumentException("Missing prepared dimension: " + dimension);
+            }
+            var position = new Vec3(NetworkFiles.number(value, "x"), NetworkFiles.number(value, "y"), NetworkFiles.number(value, "z"));
+            var velocity = new Vec3(NetworkFiles.number(value, "vx"), NetworkFiles.number(value, "vy"), NetworkFiles.number(value, "vz"));
+            float yaw = (float) NetworkFiles.number(value, "yaw"), pitch = (float) NetworkFiles.number(value, "pitch");
+            if (!Float.isFinite(yaw) || !Float.isFinite(pitch)) throw new IllegalArgumentException("Invalid prepared rotation");
+            holds.put(id, new PlayerSwapper.Location(level, position, yaw, pitch, velocity, NetworkFiles.number(value, "fallDistance")));
+        }
+    }
 
     private void writeStatus() throws IOException { writeStatus(true); }
 
