@@ -12,6 +12,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
@@ -104,6 +105,21 @@ public final class NetworkGameTests {
     }
 
     @GameTest
+    public void unjournaledObserverIsRejected(GameTestHelper helper) throws IOException {
+        var a = player(helper, 1); var b = player(helper, 3); var observer = player(helper, 4);
+        var fixture = fixture(helper, List.of(a, b));
+        fixture.activate();
+        Files.createDirectory(fixture.directory.resolve("spectators.txt"));
+        fixture.online.add(observer.getUUID());
+        fixture.coordinator.joinedOrRespawned(observer);
+        helper.assertTrue(fixture.game.paused() && !DeathSwapGame.connected(observer),
+                "Unjournaled observer cannot play while storage is unavailable");
+        fixture.advance(1);
+        helper.assertTrue(!fixture.game.paused() && fixture.game.running(), "Safe players resume after rejection");
+        helper.succeed();
+    }
+
+    @GameTest
     public void observerDeathDoesNotEndActiveRound(GameTestHelper helper) throws IOException {
         var a = player(helper, 1);
         var b = player(helper, 3);
@@ -175,7 +191,8 @@ public final class NetworkGameTests {
 
     @GameTest
     public void pausedSpectatorReturnsToOriginalDimensionAndMotion(GameTestHelper helper) throws IOException {
-        var a = player(helper, 1); var b = player(helper, 3);
+        var channels = new ArrayList<EmbeddedChannel>();
+        var a = player(helper, 1); var b = player(helper, 3, UUID.randomUUID(), channels);
         var fixture = fixture(helper, List.of(a, b));
         fixture.activate();
         b.setYRot(35);
@@ -194,10 +211,14 @@ public final class NetworkGameTests {
         helper.assertTrue(fixture.game.paused() && b.gameMode() == GameType.SPECTATOR && b.level() == origin.level(),
                 "Cross-dimension return stays paused until acknowledged");
         b.hasChangedDimension();
+        channels.getFirst().outboundMessages().clear();
         fixture.advance(1);
         helper.assertTrue(!fixture.game.paused() && b.gameMode() == GameType.SURVIVAL
                         && origin.equals(PlayerSwapper.Location.capture(b)) && b.fallDistance == 12
                         && velocity.equals(b.getDeltaMovement()), "Pause restores original trap, facing, fall and velocity");
+        helper.assertTrue(channels.getFirst().outboundMessages().stream().anyMatch(message ->
+                message instanceof ClientboundSetEntityMotionPacket packet && packet.id() == b.getId()
+                        && packet.movement().equals(velocity)), "The player receives the restored velocity");
         helper.succeed();
     }
 
@@ -224,7 +245,7 @@ public final class NetworkGameTests {
         fixture.control("prepare", round, List.of(a.getUUID(), b.getUUID(), c.getUUID()), fixture.generation);
         fixture.advance(90);
         fixture.online.remove(c.getUUID());
-        fixture.advance(12);
+        fixture.advance(15);
         helper.assertTrue(!fixture.game.running(), "Disconnect invalidates the old countdown");
         fixture.control("prepare", round, List.of(a.getUUID(), b.getUUID()), fixture.generation);
         fixture.advance(100);
@@ -392,6 +413,51 @@ public final class NetworkGameTests {
     }
 
     @GameTest
+    public void preparedRestartKeepsTrustedArrival(GameTestHelper helper) throws IOException {
+        var a = player(helper, 1); var b = player(helper, 3);
+        var fixture = fixture(helper, List.of(a));
+        var origin = PlayerSwapper.Location.capture(a);
+        fixture.control("prepare", UUID.randomUUID(), List.of(a.getUUID(), b.getUUID()), fixture.generation);
+        fixture.advance(1);
+        a.teleportTo(helper.getLevel(), 45, 110, 45, Set.of(), 90, 0, true);
+        fixture.online.clear();
+        fixture.coordinator.close();
+        fixture.coordinator = new NetworkRoundCoordinator(helper.getLevel().getServer(), fixture.game,
+                fixture.config, fixture::players);
+        fixture.online.add(a.getUUID());
+        fixture.online.add(b.getUUID());
+        fixture.coordinator.joinedOrRespawned(a);
+        fixture.coordinator.joinedOrRespawned(b);
+        fixture.advance(2);
+        helper.assertTrue(fixture.game.running() && origin.equals(PlayerSwapper.Location.capture(a)),
+                "A spectator position saved during preparation cannot become the new spawn after restart");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void controlAndResetPollingIsBounded(GameTestHelper helper) throws IOException {
+        var fixture = fixture(helper, List.of());
+        fixture.advance(1);
+        fixture.control("activate", UUID.randomUUID(), List.of(), fixture.generation);
+        fixture.advance(4);
+        helper.assertTrue(fixture.coordinator.state().equals("ready"), "No per-tick probing while idle");
+        fixture.advance(1);
+        helper.assertTrue(fixture.coordinator.state().equals("waiting"), "An idle poll accepts the command within five ticks");
+        var a = player(helper, 1); var b = player(helper, 3);
+        fixture.online.add(a.getUUID());
+        fixture.online.add(b.getUUID());
+        fixture.advance(1);
+        fixture.coordinator.onDeath(a);
+        fixture.online.clear();
+        fixture.resetRequest(fixture.generation);
+        fixture.advance(3);
+        helper.assertTrue(fixture.coordinator.state().equals("ended"), "Reset reads use the same cadence");
+        fixture.advance(1);
+        helper.assertTrue(fixture.coordinator.state().equals("resetting"), "Next poll acknowledges the empty source");
+        helper.succeed();
+    }
+
+    @GameTest
     public void preparedRestartKeepsReservedSwapInterval(GameTestHelper helper) throws IOException {
         var a = player(helper, 1);
         var b = player(helper, 3);
@@ -436,7 +502,7 @@ public final class NetworkGameTests {
         changedRoster.add(b.getUUID().toString());
         repeated.add("participants", changedRoster);
         fixture.write("control.json", repeated);
-        fixture.advance(3);
+        fixture.advance(5);
         helper.assertTrue(fixture.coordinator.state().equals("prepared") && !fixture.game.running(),
                 "Repeating an acknowledged command ID cannot release a modified roster");
         helper.assertTrue(command.toString().equals(fixture.status().get("commandId").getAsString())

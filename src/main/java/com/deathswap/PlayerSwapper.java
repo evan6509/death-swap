@@ -1,5 +1,6 @@
 package com.deathswap;
 
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
@@ -26,6 +27,7 @@ final class PlayerSwapper {
         void restoreMotion(ServerPlayer player) {
             player.setDeltaMovement(velocity);
             player.fallDistance = fallDistance;
+            if (DeathSwapGame.connected(player)) player.connection.send(new ClientboundSetEntityMotionPacket(player));
         }
 
         boolean move(ServerPlayer player) {
