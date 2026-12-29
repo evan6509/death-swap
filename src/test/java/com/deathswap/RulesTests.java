@@ -61,13 +61,26 @@ public final class RulesTests {
             check(!new SpectatorRecovery(file).contains(a), "Restored player removed from disk");
             restarted.remove(b);
             check(new SpectatorRecovery(file).pending().isEmpty(), "Last restoration clears recovery");
+            var group = java.util.stream.Stream.generate(UUID::randomUUID).limit(100).toList();
+            restarted.addAll(group);
+            check(new SpectatorRecovery(file).pending().equals(new HashSet<>(group)), "Entire group recorded together");
+            Files.delete(file);
+            Files.createDirectory(file);
+            try {
+                restarted.removeAll(group);
+                throw new AssertionError("Cannot replace a directory with a journal");
+            } catch (IOException expected) {
+                check(restarted.pending().equals(new HashSet<>(group)), "Failed batch removal preserves every record");
+            } finally { Files.delete(file); }
+            restarted.removeAll(group);
+            check(new SpectatorRecovery(file).pending().isEmpty(), "Successful retry clears the batch");
             Files.writeString(file, "invalid UUID");
             try { new SpectatorRecovery(file); throw new AssertionError("Corrupt data must fail"); }
             catch (IOException expected) { checks++; }
 
             var blocked = new SpectatorRecovery(file.resolve("child"));
-            try { blocked.add(c); throw new AssertionError("Write must fail beneath a regular file"); }
-            catch (IOException expected) { check(!blocked.contains(c), "Failed write does not authorize spectator mode"); }
+            try { blocked.addAll(group); throw new AssertionError("Write must fail beneath a regular file"); }
+            catch (IOException expected) { check(blocked.pending().isEmpty(), "Failed batch write authorizes no spectators"); }
         } finally {
             Files.deleteIfExists(file);
             Files.deleteIfExists(dir);

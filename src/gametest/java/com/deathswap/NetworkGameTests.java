@@ -9,10 +9,14 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.Connection;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 
@@ -72,6 +76,7 @@ public final class NetworkGameTests {
         UUID round = UUID.fromString(fixture.status().get("roundId").getAsString());
         Vec3 survivorPosition = b.position();
         a.setHealth(0);
+        a.die(a.damageSources().genericKill());
         fixture.coordinator.onDeath(a);
         fixture.advance(1);
         String frozenMatch = fixture.game.status();
@@ -89,6 +94,12 @@ public final class NetworkGameTests {
                 "A dead participant is automatically respawned into spectator on a later tick");
         helper.assertTrue(b.gameMode() == GameType.SPECTATOR && c.gameMode() == GameType.SPECTATOR,
                 "The entire source roster is held in spectator while waiting for transfer");
+        helper.assertTrue(respawned != a && a.connection.player == respawned, "Listener follows the registered replacement");
+        a.connection.handleClientCommand(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+        helper.assertTrue(a.connection.player == respawned && fixture.lookup(a.getUUID()) == respawned,
+                "Delayed respawn packet cannot create a second replacement");
+        a.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test leave")));
+        helper.assertTrue(fixture.lookup(a.getUUID()) == null && respawned.isRemoved(), "Disconnect removes the replacement");
         helper.succeed();
     }
 
@@ -132,6 +143,141 @@ public final class NetworkGameTests {
         helper.assertTrue(round.equals(fixture.status().get("roundId").getAsString())
                         && a.position().equals(fromB) && b.position().equals(fromA),
                 "A participant reconnect resumes swapping in the same round and generation");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void closedConnectionStillListedCannotTakeDueSwap(GameTestHelper helper) throws IOException {
+        var channels = new ArrayList<EmbeddedChannel>();
+        var a = player(helper, 1, UUID.randomUUID(), channels);
+        var b = player(helper, 3);
+        var fixture = fixture(helper, List.of(a, b));
+        fixture.activate();
+        fixture.advance(196);
+        var fromA = a.position();
+        var fromB = b.position();
+        channels.getFirst().close().syncUninterruptibly();
+        helper.assertTrue(fixture.lookup(a.getUUID()) == a && !DeathSwapGame.connected(a),
+                "Channel is closed before vanilla removes the player");
+        fixture.advance(2);
+        helper.assertTrue(fixture.game.paused() && b.position().equals(fromB) && b.gameMode() == GameType.SPECTATOR,
+                "A stale player list cannot unpause a due swap");
+        a.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test leave")));
+        fixture.coordinator.disconnected(a);
+        var replacement = player(helper, 1, a.getUUID(), channels);
+        fixture.coordinator.joinedOrRespawned(replacement);
+        fixture.advance(1);
+        helper.assertTrue(fixture.lookup(a.getUUID()) == replacement && replacement.position().equals(fromB)
+                        && b.position().equals(fromA) && fixture.game.status().contains("Swaps: 1"),
+                "The same UUID on a new connection resumes the one due swap");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void pausedSpectatorReturnsToOriginalDimensionAndMotion(GameTestHelper helper) throws IOException {
+        var a = player(helper, 1); var b = player(helper, 3);
+        var fixture = fixture(helper, List.of(a, b));
+        fixture.activate();
+        b.setYRot(35);
+        b.setXRot(15);
+        b.fallDistance = 12;
+        var velocity = new Vec3(0, -1, 0);
+        b.setDeltaMovement(velocity);
+        var origin = PlayerSwapper.Location.capture(b);
+        fixture.online.remove(a.getUUID());
+        fixture.advance(1);
+        b.teleportTo(helper.getLevel().getServer().getLevel(Level.NETHER), 4.5, 100, 2.5, Set.of(), 90, 0, true);
+        b.hasChangedDimension();
+        fixture.online.add(a.getUUID());
+        fixture.coordinator.joinedOrRespawned(a);
+        fixture.advance(1);
+        helper.assertTrue(fixture.game.paused() && b.gameMode() == GameType.SPECTATOR && b.level() == origin.level(),
+                "Cross-dimension return stays paused until acknowledged");
+        b.hasChangedDimension();
+        fixture.advance(1);
+        helper.assertTrue(!fixture.game.paused() && b.gameMode() == GameType.SURVIVAL
+                        && origin.equals(PlayerSwapper.Location.capture(b)) && b.fallDistance == 12
+                        && velocity.equals(b.getDeltaMovement()), "Pause restores original trap, facing, fall and velocity");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void departedEliminatedPlayerCannotPauseSurvivors(GameTestHelper helper) throws IOException {
+        var a = player(helper, 1); var b = player(helper, 3); var c = player(helper, 4);
+        var fixture = fixture(helper, List.of(a, b, c));
+        fixture.activate();
+        c.setGameMode(GameType.CREATIVE);
+        fixture.advance(1);
+        fixture.online.remove(c.getUUID());
+        fixture.coordinator.disconnected(c);
+        fixture.advance(200);
+        helper.assertTrue(fixture.status().getAsJsonArray("participants").size() == 2
+                && fixture.game.status().contains("Swaps: 1"), "Only active participants are required to resume");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void preparedCountdownWaitsForDimensionAcknowledgment(GameTestHelper helper) throws IOException {
+        var a = player(helper, 1); var b = player(helper, 3); var c = player(helper, 4);
+        var fixture = fixture(helper, List.of(a, b, c), 5);
+        var round = UUID.randomUUID();
+        fixture.control("prepare", round, List.of(a.getUUID(), b.getUUID(), c.getUUID()), fixture.generation);
+        fixture.advance(90);
+        fixture.online.remove(c.getUUID());
+        fixture.advance(12);
+        helper.assertTrue(!fixture.game.running(), "Disconnect invalidates the old countdown");
+        fixture.control("prepare", round, List.of(a.getUUID(), b.getUUID()), fixture.generation);
+        fixture.advance(100);
+        b.teleportTo(helper.getLevel().getServer().getLevel(Level.NETHER), 0.5, 100, 0.5, Set.of(), 90, 0, true);
+        fixture.advance(2);
+        helper.assertTrue(!fixture.coordinator.rejectsJoins() && !fixture.game.running() && a.gameMode() == GameType.SPECTATOR,
+                "A transition at countdown expiry defers the entire start");
+        b.hasChangedDimension();
+        fixture.advance(1);
+        b.hasChangedDimension();
+        fixture.advance(2);
+        helper.assertTrue(fixture.game.running() && !fixture.coordinator.rejectsJoins()
+                && fixture.game.status().contains("2 players remain") && fixture.saves == 1,
+                "The smaller roster starts together with one bulk save");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void failedBatchRestoreKeepsRosterHeldUntilRetry(GameTestHelper helper) throws IOException {
+        var a = player(helper, 1); var b = player(helper, 3);
+        var fixture = fixture(helper, List.of(a, b), 1);
+        fixture.control("prepare", UUID.randomUUID(), List.of(a.getUUID(), b.getUUID()), fixture.generation);
+        fixture.advance(20);
+        helper.getLevel().getServer().getPlayerList().saveAll();
+        fixture.skipSave = true;
+        fixture.advance(2);
+        helper.assertTrue(!fixture.game.running() && a.gameMode() == GameType.SPECTATOR
+                && b.gameMode() == GameType.SPECTATOR && fixture.saves == 1, "Failed restoration keeps both players held");
+        fixture.skipSave = false;
+        fixture.advance(99);
+        helper.assertTrue(fixture.game.running() && fixture.saves == 2 && a.gameMode() == GameType.SURVIVAL
+                && b.gameMode() == GameType.SURVIVAL, "Verified retry resumes both players without saving every tick");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void idleHeartbeatsContinueAndRunningSkipsControlReads(GameTestHelper helper) throws IOException {
+        var fixture = fixture(helper, List.of());
+        fixture.advance(1800);
+        Files.delete(fixture.directory.resolve("status.json"));
+        fixture.advance(20);
+        helper.assertTrue(fixture.status().get("state").getAsString().equals("ready"), "Standby still publishes after 90 seconds");
+        fixture.control("activate", UUID.randomUUID(), List.of(), fixture.generation);
+        fixture.advance(1820);
+        helper.assertTrue(fixture.status().get("state").getAsString().equals("waiting"), "Empty lobby keeps publishing");
+        fixture.online.add(player(helper, 1).getUUID());
+        fixture.online.add(player(helper, 3).getUUID());
+        fixture.advance(1);
+        Files.writeString(fixture.directory.resolve("control.json"), "{broken");
+        Files.writeString(fixture.directory.resolve("reset.request.json"), "{broken");
+        fixture.advance(6000);
+        helper.assertTrue(fixture.game.status().contains("Swaps: 30") && !fixture.coordinator.rejectsJoins(),
+                "An active match never consumes control or reset files");
         helper.succeed();
     }
 
@@ -318,7 +464,11 @@ public final class NetworkGameTests {
     }
 
     private static Fixture fixture(GameTestHelper helper, List<ServerPlayer> players) throws IOException {
-        var fixture = new Fixture(helper, players);
+        return fixture(helper, players, 0);
+    }
+
+    private static Fixture fixture(GameTestHelper helper, List<ServerPlayer> players, int countdown) throws IOException {
+        var fixture = new Fixture(helper, players, countdown);
         helper.runBeforeTestEnd(() -> {
             fixture.coordinator.close();
             fixture.game.stop("Test cleanup");
@@ -330,12 +480,16 @@ public final class NetworkGameTests {
     }
 
     private static ServerPlayer player(GameTestHelper helper, int x) {
+        return player(helper, x, UUID.randomUUID(), new ArrayList<>());
+    }
+
+    private static ServerPlayer player(GameTestHelper helper, int x, UUID id, List<EmbeddedChannel> channels) {
         var server = helper.getLevel().getServer();
-        UUID id = UUID.randomUUID();
         var cookie = CommonListenerCookie.createInitial(new GameProfile(id, "NetSwap" + id.toString().substring(0, 8)), false);
         var player = new ServerPlayer(server, helper.getLevel(), cookie.gameProfile(), cookie.clientInformation());
         var connection = new Connection(PacketFlow.SERVERBOUND);
         var channel = new EmbeddedChannel(connection);
+        channels.add(channel);
         server.getPlayerList().placeNewPlayer(connection, player, cookie);
         helper.runBeforeTestEnd(() -> {
             var current = server.getPlayerList().getPlayer(id);
@@ -358,13 +512,19 @@ public final class NetworkGameTests {
         final NetworkConfig config;
         NetworkRoundCoordinator coordinator;
 
-        Fixture(GameTestHelper helper, List<ServerPlayer> players) throws IOException {
+        int saves;
+        boolean skipSave;
+
+        Fixture(GameTestHelper helper, List<ServerPlayer> players, int countdown) throws IOException {
             this.helper = helper;
             directory = Files.createTempDirectory(helper.getLevel().getServer().getWorldPath(LevelResource.ROOT), "network-test-");
             for (ServerPlayer player : players) online.add(player.getUUID());
             game = new DeathSwapGame(helper.getLevel().getServer(), this::lookup,
-                    new SpectatorRecovery(directory.resolve("spectators.txt")));
-            config = new NetworkConfig(true, "a", generation, 10, 0, directory);
+                    new SpectatorRecovery(directory.resolve("spectators.txt")), () -> {
+                        saves++;
+                        if (!skipSave) helper.getLevel().getServer().getPlayerList().saveAll();
+                    });
+            config = new NetworkConfig(true, "a", generation, 10, countdown, directory);
             coordinator = new NetworkRoundCoordinator(helper.getLevel().getServer(), game, config, this::players);
         }
 

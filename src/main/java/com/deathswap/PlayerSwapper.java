@@ -5,13 +5,14 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 final class PlayerSwapper {
-    private record Location(ServerLevel level, Vec3 position, float yaw, float pitch) {
+    record Location(ServerLevel level, Vec3 position, float yaw, float pitch) {
         static Location capture(ServerPlayer player) {
             return new Location(player.level(), player.position(), player.getYRot(), player.getXRot());
         }
@@ -20,6 +21,8 @@ final class PlayerSwapper {
             boolean moved = player.teleportTo(level, position.x, position.y, position.z,
                     Set.of(), yaw, pitch, true);
             if (moved) {
+                // Do not let a portal touched at the old position fire next tick.
+                player.portalProcess = null;
                 player.setDeltaMovement(Vec3.ZERO);
                 player.resetFallDistance();
             }
@@ -49,15 +52,21 @@ final class PlayerSwapper {
         Map<UUID, Location> locations = new LinkedHashMap<>();
         for (var player : players) locations.put(player.getUUID(), Location.capture(player));
         // Capture every location before teleporting anyone, including across dimensions.
+        var attempted = new ArrayList<ServerPlayer>();
         try {
             for (var entry : destinations.entrySet()) {
-                if (!locations.get(entry.getValue()).move(byId.get(entry.getKey()))) {
+                var player = byId.get(entry.getKey());
+                if (!DeathSwapGame.connected(player)) {
+                    throw new IllegalStateException("Player disconnected during swap.");
+                }
+                attempted.add(player);
+                if (!locations.get(entry.getValue()).move(player)) {
                     throw new IllegalStateException("Minecraft rejected a player teleport.");
                 }
             }
         } catch (RuntimeException failure) {
             // Avoid leaving half the group swapped if a teleport is rejected.
-            for (var player : players) {
+            for (var player : attempted) {
                 try {
                     if (!locations.get(player.getUUID()).move(player)) {
                         DeathSwapMod.LOGGER.error("Could not roll back Death Swap teleport for {}", player.getUUID());
