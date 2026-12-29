@@ -54,13 +54,15 @@ Players keep their own inventory, health, hunger, and effects when swapping.
 Swaps wake sleeping players before capturing destination positions, dismount
 players, reset movement and accumulated fall distance, and preserve dangerous
 destinations. Teleport failure stops the match after
-attempting to restore the original positions. If a player is transferring
-dimensions, the swap waits for that transfer to finish.
+attempting to restore the players whose moves were attempted. A due swap waits
+for dimension changes and End credits to finish. A forced swap reports failure
+while waiting. A successful swap clears pending portal travel from the old position.
 
 The mod restores players it placed in spectator to survival when a match ends
 or stops. Offline players recover on their next join. Recovery is recorded in
-the world's `deathswap-spectators.txt`, so it also works after a restart. Matches
-themselves do not resume after a restart.
+the world's `deathswap-spectators.txt`. The mod saves the group together and
+keeps each record until the restored mode is verified in that player's saved
+data. Matches themselves do not resume after a restart.
 
 ## Commands
 
