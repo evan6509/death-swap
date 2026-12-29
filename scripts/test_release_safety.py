@@ -177,15 +177,16 @@ class ArtifactSafetyTests(unittest.TestCase):
                     entries = {name: archive.read(name) for name in archive.namelist()}
                 data = entries.pop(required)
                 bad_parent = data.replace(pack(">BH", 7, 3), pack(">BH", 7, 0), 1)
+                circular = data.replace(pack(">3H", 0x21, 2, 4), pack(">3H", 0x21, 2, 2), 1)
                 bad_code = data[:-11] + pack(">I", 42) + data[-7:]
-                for broken in (None, data[:8], data[:-1], fixture_class("Different.class"), bad_parent, bad_code):
+                for broken in (None, data[:8], data[:-1], fixture_class("Different.class"), bad_parent, circular, bad_code):
                     with self.subTest(jar=jar.name, size=len(broken or b"")):
                         with ZipFile(jar, "w") as archive:
                             for name, content in entries.items():
                                 archive.writestr(name, content)
                             if broken is not None:
                                 archive.writestr(required, broken)
-                        with self.assertRaisesRegex(ValueError, "Missing|Truncated|identity|Invalid class name|Invalid Code"):
+                        with self.assertRaisesRegex(ValueError, "Missing|Truncated|identity|Invalid class name|Invalid Code|Invalid parent"):
                             verifier(directory, "1.0.1")
 
     def test_wrong_embedded_versions_tests_and_empty_jars_fail(self):
