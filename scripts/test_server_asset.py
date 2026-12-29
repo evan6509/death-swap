@@ -8,7 +8,8 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from server_asset import FILENAME, server_assets
+from server_asset import FILENAME, PRODUCTION_CLASSES, server_assets
+from test_release_safety import fixture_class
 
 
 class ServerAssetTests(unittest.TestCase):
@@ -17,19 +18,20 @@ class ServerAssetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / FILENAME
             with self.assertRaises(ValueError):
-                server_assets(folder)
-            for name, has_main in [("Other", True), ("DeathSwap", False), ("DeathSwap", True)]:
+                server_assets(folder, "1.2.3")
+            for version, complete in [("1.0.0", True), ("1.2.3", False), ("1.2.3", True)]:
                 with ZipFile(path, "w") as jar:
-                    jar.writestr("plugin.yml", f"name: {name}\nmain: example.Plugin\n")
-                    if has_main:
-                        jar.writestr("example/Plugin.class", b"fixture")
-                if name == "DeathSwap" and has_main:
-                    self.assertEqual(server_assets(folder), [path])
+                    jar.writestr("plugin.yml", f"name: DeathSwap\nmain: com.deathswap.DeathSwapPlugin\nversion: '{version}'\n")
+                    for name in PRODUCTION_CLASSES:
+                        if complete or not name.endswith("/RegionPlatform.class"):
+                            jar.writestr(name, fixture_class(name))
+                if version == "1.2.3" and complete:
+                    self.assertEqual(server_assets(folder, "1.2.3"), [path])
                 else:
                     with self.assertRaises(ValueError):
-                        server_assets(folder)
+                        server_assets(folder, "1.2.3")
 
     @patch.dict(os.environ, INCLUDE_SERVER_PLUGIN="false")
     def test_fabric_only_validation_remains_available(self):
         with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(server_assets(folder), [])
+            self.assertEqual(server_assets(folder, "1.2.3"), [])
