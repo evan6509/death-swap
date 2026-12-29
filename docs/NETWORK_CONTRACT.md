@@ -39,7 +39,9 @@ States:
   request only while all players have left.
 - `stopped`: process shutting down; never a transfer destination.
 
-Heartbeat is refreshed at least once per second. The proxy treats status older
+Managed servers set `pause-when-empty-seconds=0` so empty worlds continue
+publishing status. The backend replaces the heartbeat atomically every 20 ticks
+and forces writes on state transitions. The proxy treats status older
 than five seconds, wrong IDs/schema, or future timestamps as unavailable.
 `used.json` persists round/state identity outside the world so restarting a
 used world never makes it `ready` again. Restarting an interrupted active match
@@ -56,8 +58,12 @@ accepted commands in `status.commandId`. Repeated IDs are idempotent.
   `waiting`; arrivals enter survival and a match starts after the countdown.
 - `prepare`: reserve an untouched generation for `roundId` and a roster before
   anyone transfers. It becomes `prepared`. The same round can be updated while
-  prepared to remove players who disconnected during transfer; a different
-  round cannot claim a used world.
+  prepared to remove players who disconnected during transfer or countdown.
+  A different round cannot claim a used world.
+
+After transfer, the proxy persists a pending roster command separately from
+the source reset. It can replay this command across a proxy restart and keeps
+routing under the last acknowledged command until the backend responds.
 
 If the destination leaves `prepared` before a roster update arrives, the proxy
 reconciles the same reserved round and generation against the heartbeat's
@@ -68,7 +74,10 @@ The proxy waits for destination acknowledgment before creating connection
 requests. All connected players on the source (including observers) move
 together and join the next round. Late joiners in a running world observe until
 the next round. Disconnects alone do not trigger a fresh seed; a running round
-pauses until its participants reconnect. A first participant death persists
+pauses until its active participants reconnect. Before play resumes, held
+participants return to their original dimension, position, facing, velocity
+and fall distance. The coordinator waits for outstanding dimension changes.
+A first participant death persists
 one `endedRoundId`; later deaths cannot trigger another rotation for that round.
 
 ## Transfer and reset

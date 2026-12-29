@@ -33,18 +33,28 @@ final class NetworkFiles {
     }
 
     static void write(Path file, JsonObject value) throws IOException {
+        write(file, value, true);
+    }
+
+    // Routine heartbeats expire. State transitions and reset acknowledgments
+    // still force both file and directory before allowing progress.
+    static void write(Path file, JsonObject value, boolean durable) throws IOException {
         Files.createDirectories(file.toAbsolutePath().getParent());
         Path temporary = Files.createTempFile(file.toAbsolutePath().getParent(), ".deathswap-", ".tmp");
         try {
             Files.writeString(temporary, JSON.toJson(value) + "\n", StandardCharsets.UTF_8);
-            try (var output = FileChannel.open(temporary, StandardOpenOption.WRITE)) { output.force(true); }
+            if (durable) {
+                try (var output = FileChannel.open(temporary, StandardOpenOption.WRITE)) { output.force(true); }
+            }
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {
                 throw new IOException("Death Swap network requires atomic rename: " + file, e);
             }
-            try (var directory = FileChannel.open(file.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
-                directory.force(true);
+            if (durable) {
+                try (var directory = FileChannel.open(file.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
+                    directory.force(true);
+                }
             }
         } finally { Files.deleteIfExists(temporary); }
     }
