@@ -6,10 +6,18 @@ from pathlib import Path
 import sys
 import zipfile
 
+from classfile import check_class
 from release_version import parse_version, properties
 
 
 TARGETS = {"26.2": "0.154.2", "26.3": "0.165.0"}
+
+
+PRODUCTION_CLASSES = {f"com/deathswap/{name}.class" for name in """
+    DeathSwapCommands DeathSwapGame DeathSwapMod MatchRules NetworkConfig NetworkFiles
+    NetworkRoundCoordinator NetworkRoundCoordinator$Hold PlayerSwapper PlayerSwapper$Location
+    SpectatorRecovery
+""".split()}
 
 
 def verify(directory=None, version=None, minecraft=None):
@@ -37,7 +45,7 @@ def verify(directory=None, version=None, minecraft=None):
                 or metadata["depends"]["java"] != ">=25"
                 or metadata["entrypoints"]["main"] != ["com.deathswap.DeathSwapMod"]):
             raise ValueError("Incorrect Fabric identity, embedded version, entrypoint, or target")
-        required = {"LICENSE", "com/deathswap/DeathSwapMod.class", "com/deathswap/DeathSwapGame.class"}
+        required = {"LICENSE"} | PRODUCTION_CLASSES
         if not required <= set(names) or any(not archive.read(name) for name in required):
             raise ValueError("Missing or empty production files")
         for name in names:
@@ -45,8 +53,7 @@ def verify(directory=None, version=None, minecraft=None):
                 raise ValueError("Test code leaked into mod")
             if name.endswith(".class"):
                 data = archive.read(name)
-                if data[:4] != b"\xca\xfe\xba\xbe" or int.from_bytes(data[6:8], "big") != 69:
-                    raise ValueError(f"Expected Java 25 bytecode: {name}")
+                check_class(name, data)
                 if b"net/minecraft/client/" in data:
                     raise ValueError("Client classes in server mod")
     return jar, metadata

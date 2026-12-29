@@ -4,6 +4,7 @@ from functools import partial
 import json
 import os
 from pathlib import Path
+from struct import pack
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,8 +15,8 @@ import publish_release
 import release_version
 import test_release as fixtures
 from test_release import COMMIT, OTHER_COMMIT, release
-from verify_mod_jar import verify as verify_mod
-from verify_proxy_jar import verify as verify_proxy
+from verify_mod_jar import PRODUCTION_CLASSES as MOD_CLASSES, TARGETS, verify as verify_mod
+from verify_proxy_jar import PRODUCTION_CLASSES as PROXY_CLASSES, verify as verify_proxy
 from verify_release_assets import verify, verify_checksums
 
 
@@ -100,27 +101,38 @@ class ReleaseSafetyTests(unittest.TestCase):
             self.assertIn("--latest=false", publish)
 
 
+def fixture_class(name):
+    """A Java 25 class with one static void method and a return instruction."""
+    def utf8(value):
+        return pack(">BH", 1, len(value)) + value
+
+    return (pack(">IHHH", 0xcafebabe, 0, 69, 8)
+            + utf8(name[:-6].encode()) + pack(">BH", 7, 1)
+            + utf8(b"java/lang/Object") + pack(">BH", 7, 3)
+            + utf8(b"example") + utf8(b"()V") + utf8(b"Code")
+            + pack(">10H", 0x21, 2, 4, 0, 0, 1, 9, 5, 6, 1)
+            + pack(">HIHHIBHHH", 7, 13, 0, 0, 1, 0xb1, 0, 0, 0))
+
+
 class ArtifactSafetyTests(unittest.TestCase):
     def fixture(self, folder):
         root = fixtures.DeploymentArchiveTests().fixture(folder)
-        # Small class headers exercise metadata and artifact verification without Java compilation.
-        bytecode = b"\xca\xfe\xba\xbe\x00\x00\x00\x45"
         metadata = dict(id="deathswap", version="1.0.1+mc26.2",
                         depends=dict(minecraft="26.2", java=">=25", fabricloader=">=0.19.3", **{"fabric-api": ">=0.154.2"}),
                         entrypoints=dict(main=["com.deathswap.DeathSwapMod"]))
         for directory, filename, resource, info, classes in [
             ("build/libs", "death-swap-1.0.1+mc26.2.jar", "fabric.mod.json", metadata,
-             ["com/deathswap/DeathSwapMod.class", "com/deathswap/DeathSwapGame.class"]),
+             MOD_CLASSES),
             ("velocity-plugin/build/libs", "death-swap-proxy-1.0.1.jar", "velocity-plugin.json",
              dict(id="deathswap-network", version="1.0.1", main="com.deathswap.proxy.DeathSwapProxyPlugin"),
-             ["com/deathswap/proxy/DeathSwapProxyPlugin.class", "com/deathswap/proxy/RoundController.class"])]:
+             PROXY_CLASSES)]:
             output = root / directory / filename
             output.parent.mkdir(parents=True, exist_ok=True)
             with ZipFile(output, "w") as archive:
                 archive.writestr(resource, json.dumps(info))
                 archive.writestr("LICENSE", "MIT fixture")
                 for name in classes:
-                    archive.writestr(name, bytecode)
+                    archive.writestr(name, fixture_class(name))
         original = root / "build/libs/death-swap-1.0.1+mc26.2.jar"
         destination = root / "build/26.3/libs/death-swap-1.0.1+mc26.3.jar"
         destination.parent.mkdir(parents=True)
@@ -150,6 +162,29 @@ class ArtifactSafetyTests(unittest.TestCase):
             assets[1].unlink()
             with self.assertRaisesRegex(ValueError, "exact release assets"):
                 verify(output, "1.0.1")
+
+    def test_missing_truncated_and_misnamed_classes_fail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.fixture(folder)
+            checks = [(root / ("build/libs" if target == "26.2" else f"build/{target}/libs"),
+                       partial(verify_mod, minecraft=target), "com/deathswap/PlayerSwapper$Location.class")
+                      for target in TARGETS]
+            checks.append((root / "velocity-plugin/build/libs", verify_proxy,
+                           "com/deathswap/proxy/RoundController$State.class"))
+            for directory, verifier, required in checks:
+                jar = next(directory.glob("*.jar"))
+                with ZipFile(jar) as archive:
+                    entries = {name: archive.read(name) for name in archive.namelist()}
+                data = entries.pop(required)
+                for broken in (None, data[:8], data[:-1], fixture_class("Different.class")):
+                    with self.subTest(jar=jar.name, size=len(broken or b"")):
+                        with ZipFile(jar, "w") as archive:
+                            for name, content in entries.items():
+                                archive.writestr(name, content)
+                            if broken is not None:
+                                archive.writestr(required, broken)
+                        with self.assertRaisesRegex(ValueError, "Missing|Truncated|identity"):
+                            verifier(directory, "1.0.1")
 
     def test_wrong_embedded_versions_tests_and_empty_jars_fail(self):
         with tempfile.TemporaryDirectory() as folder:
