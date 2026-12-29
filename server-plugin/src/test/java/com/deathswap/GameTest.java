@@ -187,6 +187,24 @@ class GameTest {
         verify(log, never()).info(contains("Swapped!"));
     }
 
+    @Test void respawnBeforeFailedReturnIsCollectedRetriesExactlyOnce() {
+        c = new User("C", 630);
+        command("start");
+        ticks(1);
+        // Fail the forward move and its first rollback. Respawn arrives before
+        // the next clock poll observes the already completed rollback future.
+        when(a.player.teleport(any(Location.class))).thenReturn(false, false, true);
+        command("swap");
+        ticks(1);
+        verify(a.player).teleport(a.origin);
+        game.recover(a.id, a.player);
+        ticks(3);
+        verify(a.player, times(2)).teleport(a.origin);
+        command("start");
+        ticks(1);
+        assertTrue(game.status().startsWith("3 players remain"));
+    }
+
     @Test void waitsForOutstandingSuccessBeforeRollback() {
         var late = new CompletableFuture<Boolean>();
         var cancelled = new CompletableFuture<Boolean>();
