@@ -38,24 +38,50 @@ def check_class(name, data):
     read(2)  # access flags
     if index != count or utf8.get(classes.get(number())) != name[:-6].encode("utf-8"):
         raise ValueError(f"Class identity mismatch: {name}")
+    if any(not utf8.get(ref) for ref in classes.values()):
+        raise ValueError(f"Invalid class name reference: {name}")
     if number() not in classes or any(number() not in classes for _ in range(number())):
         raise ValueError(f"Invalid parent class or interface: {name}")
 
-    def attributes():
+    def attributes(section):
+        code_seen = False
         for _ in range(number()):
-            if number() not in utf8:
+            kind = utf8.get(number())
+            if not kind:
                 raise ValueError(f"Invalid attribute name in {name}")
-            read(number(4))
+            size = number(4)
+            if kind != b"Code":
+                read(size)
+                continue
+            if section != "methods" or code_seen:
+                raise ValueError(f"Invalid Code attribute in {name}")
+            code_seen = True
+            end = stream.tell() + size
+            read(4)  # max_stack and max_locals
+            length = number(4)
+            if not 0 < length < 65536 or stream.tell() + length + 4 > end:
+                raise ValueError(f"Invalid Code length in {name}")
+            read(length)
+            for _ in range(number()):
+                start, stop, handler, catch = number(), number(), number(), number()
+                if not (start < stop <= length and handler < length) or (catch and catch not in classes):
+                    raise ValueError(f"Invalid Code exception table in {name}")
+            attributes("code")
+            if stream.tell() != end:
+                raise ValueError(f"Invalid Code attribute boundary in {name}")
+        return code_seen
 
     for section in ("fields", "methods"):
         members = number()
         if section == "methods" and not members:
             raise ValueError(f"Missing production methods in {name}")
         for _ in range(members):
-            read(2)
+            flags = number()
             if number() not in utf8 or number() not in utf8:
                 raise ValueError(f"Invalid {section} in {name}")
-            attributes()
-    attributes()
+            has_code = attributes(section)
+            if section == "methods" and has_code == bool(flags & 0x0500):  # native or abstract
+                raise ValueError(f"Invalid method Code in {name}")
+    attributes("class")
     if stream.read(1):
         raise ValueError(f"Unexpected trailing bytes in {name}")
