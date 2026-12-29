@@ -46,7 +46,9 @@ final class NetworkFiles {
         Files.createDirectories(file.toAbsolutePath().getParent());
         Path temporary = Files.createTempFile(file.toAbsolutePath().getParent(), ".deathswap-", ".tmp");
         try {
-            Files.writeString(temporary, JSON.toJson(value) + "\n", StandardCharsets.UTF_8);
+            byte[] bytes = (JSON.toJson(value) + "\n").getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > 1024 * 1024) throw new IOException("Oversized network checkpoint: " + file);
+            Files.write(temporary, bytes);
             if (durable) {
                 try (var output = FileChannel.open(temporary, StandardOpenOption.WRITE)) { output.force(true); }
             }

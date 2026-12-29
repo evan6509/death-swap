@@ -435,6 +435,31 @@ public final class NetworkGameTests {
     }
 
     @GameTest
+    public void prunedPlayerKeepsOriginAcrossWaitingRestart(GameTestHelper helper) throws IOException {
+        var a = player(helper, 1); var b = player(helper, 3);
+        var fixture = fixture(helper, List.of(a, b), 5);
+        var round = UUID.randomUUID();
+        var origin = PlayerSwapper.Location.capture(a);
+        fixture.control("prepare", round, List.of(a.getUUID(), b.getUUID()), fixture.generation);
+        fixture.advance(1);
+        a.teleportTo(helper.getLevel(), a.getX() + 10, a.getY(), a.getZ(), Set.of(), 90, 0, true);
+        fixture.online.remove(a.getUUID());
+        fixture.control("prepare", round, List.of(b.getUUID()), fixture.generation);
+        fixture.advance(6);
+        helper.assertTrue(fixture.coordinator.state().equals("waiting"), "Small roster falls back to the lobby");
+        fixture.coordinator.close();
+        fixture.coordinator = new NetworkRoundCoordinator(helper.getLevel().getServer(), fixture.game,
+                fixture.config, fixture::players);
+        fixture.online.add(a.getUUID());
+        fixture.coordinator.joinedOrRespawned(a);
+        fixture.advance(1);
+        helper.assertTrue(origin.equals(PlayerSwapper.Location.capture(a)) && a.gameMode() == GameType.SURVIVAL
+                        && !NetworkFiles.read(fixture.directory.resolve("used.json")).has("origins"),
+                "Pruned spectator returns to the saved arrival point before the checkpoint is cleared");
+        helper.succeed();
+    }
+
+    @GameTest
     public void controlAndResetPollingIsBounded(GameTestHelper helper) throws IOException {
         var fixture = fixture(helper, List.of());
         fixture.advance(1);
