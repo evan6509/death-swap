@@ -22,11 +22,15 @@ def server_assets(directory, version):
         raise ValueError(f"Missing server plugin {path}")
     with ZipFile(path) as archive:
         descriptor = archive.read("plugin.yml").decode().splitlines()
+        expected = {"name": "DeathSwap", "main": "com.deathswap.DeathSwapPlugin", "version": f"'{version}'"}
+        for key, value in expected.items():
+            values = [line.partition(":")[2].strip() for line in descriptor
+                      if line and not line[0].isspace() and line.partition(":")[0].strip(" \"'") == key]
+            if values != [value]:
+                raise ValueError(f"Missing, duplicate or incorrect server plugin {key}: {path}")
         names = archive.namelist()
-        if (archive.testzip() or len(names) != len(set(names)) or "name: DeathSwap" not in descriptor
-                or "main: com.deathswap.DeathSwapPlugin" not in descriptor
-                or f"version: '{version}'" not in descriptor or not PRODUCTION_CLASSES <= set(names)):
-            raise ValueError(f"Invalid server plugin or version: {path}")
+        if archive.testzip() or len(names) != len(set(names)) or not PRODUCTION_CLASSES <= set(names):
+            raise ValueError(f"Invalid server plugin: {path}")
         for name in names:
             if name.endswith(".class"):
                 check_class(name, archive.read(name))

@@ -19,13 +19,16 @@ class ServerAssetTests(unittest.TestCase):
             path = Path(folder) / FILENAME
             with self.assertRaises(ValueError):
                 server_assets(folder, "1.2.3")
-            for version, complete in [("1.0.0", True), ("1.2.3", False), ("1.2.3", True)]:
+            for version, complete, extra in (
+                    ("1.0.0", True, ""), ("1.2.3", False, ""), ("1.2.3", True, ""),
+                    ("1.2.3", True, "version: '2.0.0'"), ("1.2.3", True, "main: other.Plugin"),
+                    ("1.2.3", True, "name: Other")):
                 with ZipFile(path, "w") as jar:
-                    jar.writestr("plugin.yml", f"name: DeathSwap\nmain: com.deathswap.DeathSwapPlugin\nversion: '{version}'\n")
+                    jar.writestr("plugin.yml", f"name: DeathSwap\nmain: com.deathswap.DeathSwapPlugin\nversion: '{version}'\n{extra}\n")
                     for name in PRODUCTION_CLASSES:
                         if complete or not name.endswith("/RegionPlatform.class"):
                             jar.writestr(name, fixture_class(name))
-                if version == "1.2.3" and complete:
+                if version == "1.2.3" and complete and not extra:
                     self.assertEqual(server_assets(folder, "1.2.3"), [path])
                 else:
                     with self.assertRaises(ValueError):
