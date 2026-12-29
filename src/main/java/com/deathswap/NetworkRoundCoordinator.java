@@ -70,7 +70,9 @@ final class NetworkRoundCoordinator {
                 commandId = optionalUuid(saved, "commandId");
                 resetRequestId = optionalUuid(saved, "resetRequestId");
                 participants.addAll(NetworkFiles.roster(saved));
-                if (state.equals("prepared") && saved.has("origins")) readOrigins(server, saved);
+                if ((state.equals("prepared") || state.equals("waiting")) && saved.has("origins")) {
+                    readOrigins(server, saved);
+                }
                 swapIntervalSeconds = NetworkFiles.integer(saved, "swapIntervalSeconds");
                 if (roundId == null || swapIntervalSeconds < 10 || swapIntervalSeconds > 86400
                         || state.equals("resetting") && resetRequestId == null) {
@@ -269,7 +271,7 @@ final class NetworkRoundCoordinator {
             var id = player.getUUID();
             if (!holds.containsKey(id)) {
                 holds.put(id, PlayerSwapper.Location.capture(player));
-                checkpoint |= state.equals("prepared") && participants.contains(id);
+                checkpoint |= state.equals("prepared");
             }
         }
         if (checkpoint) {
@@ -300,7 +302,7 @@ final class NetworkRoundCoordinator {
         }
     }
 
-    private boolean release(List<ServerPlayer> roster) {
+    private boolean release(List<ServerPlayer> roster) throws IOException {
         if (ticks < nextRecoveryAttempt) return false;
         for (var player : roster) {
             if (!DeathSwapGame.connected(player) || !player.isAlive() || DeathSwapGame.transferring(player)) {
@@ -323,11 +325,13 @@ final class NetworkRoundCoordinator {
             game.setManagedStatus("Waiting for spectator recovery storage. Check the server log.");
             return false;
         }
+        int heldBefore = holds.size();
         for (var player : roster) {
             if (player.gameMode() != GameType.SURVIVAL) player.setGameMode(GameType.SURVIVAL);
             var hold = holds.remove(player.getUUID());
             if (hold != null) hold.restoreMotion(player);
         }
+        if (state.equals("waiting") && heldBefore != holds.size()) persistUsed();
         return true;
     }
 
@@ -440,11 +444,12 @@ final class NetworkRoundCoordinator {
 
     private void persistUsed() throws IOException {
         var saved = identity();
-        if (state.equals("prepared")) {
+        // Pruned arrivals can still rejoin a waiting lobby with their last
+        // spectator position. Keep their origins until release or round start.
+        if ((state.equals("prepared") || state.equals("waiting")) && !holds.isEmpty()) {
             var origins = new JsonObject();
-            for (UUID id : participants) {
-                var origin = holds.get(id);
-                if (origin == null) continue;
+            for (var entry : holds.entrySet()) {
+                var origin = entry.getValue();
                 var value = new JsonObject();
                 value.addProperty("dimension", origin.level().dimension().identifier().toString());
                 value.addProperty("x", origin.position().x);
@@ -456,7 +461,7 @@ final class NetworkRoundCoordinator {
                 value.addProperty("vy", origin.velocity().y);
                 value.addProperty("vz", origin.velocity().z);
                 value.addProperty("fallDistance", origin.fallDistance());
-                origins.add(id.toString(), value);
+                origins.add(entry.getKey().toString(), value);
             }
             saved.add("origins", origins);
         }
@@ -467,7 +472,7 @@ final class NetworkRoundCoordinator {
         if (!saved.get("origins").isJsonObject()) throw new IllegalArgumentException("Invalid prepared origins");
         for (var entry : saved.getAsJsonObject("origins").entrySet()) {
             var id = UUID.fromString(entry.getKey());
-            if (!participants.contains(id) || !entry.getValue().isJsonObject()) {
+            if (!entry.getValue().isJsonObject()) {
                 throw new IllegalArgumentException("Unexpected prepared origin");
             }
             var value = entry.getValue().getAsJsonObject();
