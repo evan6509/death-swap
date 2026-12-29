@@ -5,7 +5,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
-import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.GameType;
 
 import java.io.IOException;
@@ -27,20 +26,7 @@ final class NetworkRoundCoordinator {
     private final Supplier<List<ServerPlayer>> online;
     private final UUID bootId = UUID.randomUUID();
     private final Set<UUID> participants = new LinkedHashSet<>();
-    private record Hold(PlayerSwapper.Location origin, Vec3 velocity, double fallDistance) {
-        Hold(ServerPlayer player) {
-            this(PlayerSwapper.Location.capture(player), player.getDeltaMovement(), player.fallDistance);
-        }
-
-        boolean returnToOrigin(ServerPlayer player) {
-            if (DeathSwapGame.transferring(player)) return false;
-            player.setCamera(player);
-            if (!origin.equals(PlayerSwapper.Location.capture(player)) && !origin.move(player)) return false;
-            return !DeathSwapGame.transferring(player);
-        }
-    }
-
-    private final Map<UUID, Hold> holds = new HashMap<>();
+    private final Map<UUID, PlayerSwapper.Location> holds = new HashMap<>();
     private BasicFileAttributes lastControl;
     private int nextRecoveryAttempt;
     private volatile String state = "ready";
@@ -269,7 +255,7 @@ final class NetworkRoundCoordinator {
 
     private boolean hold(List<ServerPlayer> roster) {
         var living = roster.stream().filter(ServerPlayer::isAlive).toList();
-        for (var player : living) holds.computeIfAbsent(player.getUUID(), id -> new Hold(player));
+        for (var player : living) holds.computeIfAbsent(player.getUUID(), id -> PlayerSwapper.Location.capture(player));
         if (game.spectateAll(living)) return true;
         game.setManagedStatus("Waiting for spectator recovery storage. Check the server log.");
         return false;
@@ -278,11 +264,17 @@ final class NetworkRoundCoordinator {
     private boolean release(List<ServerPlayer> roster) {
         if (ticks < nextRecoveryAttempt) return false;
         for (var player : roster) {
-            var hold = holds.get(player.getUUID());
-            if (!DeathSwapGame.connected(player) || !player.isAlive() || DeathSwapGame.transferring(player)
-                    || (hold != null && !hold.returnToOrigin(player))) {
+            if (!DeathSwapGame.connected(player) || !player.isAlive() || DeathSwapGame.transferring(player)) {
                 game.setManagedStatus("Waiting for players to finish transferring.");
                 return false;
+            }
+            var origin = holds.get(player.getUUID());
+            if (origin != null) {
+                player.setCamera(player);
+                if (!origin.atOrigin(player) && (!origin.move(player) || DeathSwapGame.transferring(player))) {
+                    game.setManagedStatus("Returning players to their original positions.");
+                    return false;
+                }
             }
         }
         if (!game.restorePlayers(roster)) {
@@ -295,10 +287,7 @@ final class NetworkRoundCoordinator {
         for (var player : roster) {
             if (player.gameMode() != GameType.SURVIVAL) player.setGameMode(GameType.SURVIVAL);
             var hold = holds.remove(player.getUUID());
-            if (hold != null) {
-                player.setDeltaMovement(hold.velocity());
-                player.fallDistance = hold.fallDistance();
-            }
+            if (hold != null) hold.restoreMotion(player);
         }
         return true;
     }

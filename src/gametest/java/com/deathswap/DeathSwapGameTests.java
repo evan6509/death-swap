@@ -165,6 +165,30 @@ public final class DeathSwapGameTests {
     }
 
     @GameTest
+    public void disconnectDuringLastMoveRollsBackAndPauses(GameTestHelper helper) throws IOException {
+        var a = (TestPlayer) player(helper, 1); var b = (TestPlayer) player(helper, 3);
+        var game = game(helper, List.of(a, b));
+        game.setManagedNetwork(true);
+        game.setInterval(10);
+        game.start(List.of(a, b));
+        a.setDeltaMovement(0, -1, 0);
+        a.fallDistance = 14;
+        var fromA = PlayerSwapper.Location.capture(a);
+        var fromB = PlayerSwapper.Location.capture(b);
+        int[] moves = {0};
+        a.afterMove = b.afterMove = () -> {
+            if (++moves[0] == 2) a.channel.close().syncUninterruptibly();
+        };
+        for (int tick = 0; tick < 200; tick++) game.tick();
+        helper.assertTrue(game.paused() && game.running() && game.status().contains("Swaps: 0"),
+                "Closing during the last move pauses without consuming the swap or rotating the world");
+        helper.assertTrue(fromA.equals(PlayerSwapper.Location.capture(a)) && fromB.equals(PlayerSwapper.Location.capture(b)),
+                "Rollback restores positions, velocity and fall distance");
+        game.stop("Test cleanup");
+        helper.succeed();
+    }
+
+    @GameTest
     public void stalePortalsCannotFireAfterSwap(GameTestHelper helper) {
         var a = (TestPlayer) player(helper, 1); var b = (TestPlayer) player(helper, 3);
         var nether = (Portal) Blocks.NETHER_PORTAL;
@@ -508,6 +532,8 @@ public final class DeathSwapGameTests {
 
     private static final class TestPlayer extends ServerPlayer {
         boolean rejectNext;
+        EmbeddedChannel channel;
+        Runnable afterMove;
 
         TestPlayer(ServerLevel level, CommonListenerCookie cookie) {
             super(level.getServer(), level, cookie.gameProfile(), cookie.clientInformation());
@@ -522,7 +548,9 @@ public final class DeathSwapGameTests {
                 rejectNext = false;
                 return false;
             }
-            return super.teleportTo(level, x, y, z, relative, yaw, pitch, resetCamera);
+            boolean moved = super.teleportTo(level, x, y, z, relative, yaw, pitch, resetCamera);
+            if (moved && afterMove != null) afterMove.run();
+            return moved;
         }
     }
 
@@ -532,6 +560,7 @@ public final class DeathSwapGameTests {
         var player = new TestPlayer(helper.getLevel(), cookie);
         var connection = new Connection(PacketFlow.SERVERBOUND);
         var channel = new EmbeddedChannel(connection);
+        player.channel = channel;
         server.getPlayerList().placeNewPlayer(connection, player, cookie);
         helper.runBeforeTestEnd(() -> {
             var current = server.getPlayerList().getPlayer(player.getUUID());
