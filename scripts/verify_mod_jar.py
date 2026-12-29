@@ -31,7 +31,7 @@ def mod_directory(minecraft):
 
 PRODUCTION_CLASSES = {f"com/deathswap/{name}.class" for name in """
     DeathSwapCommands DeathSwapGame DeathSwapMod MatchRules NetworkConfig NetworkFiles
-    NetworkRoundCoordinator NetworkRoundCoordinator$Hold PlayerSwapper PlayerSwapper$Location
+    NetworkRoundCoordinator PlayerSwapper PlayerSwapper$Location
     SpectatorRecovery CommandArguments
 """.split()}
 
