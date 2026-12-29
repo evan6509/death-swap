@@ -36,11 +36,15 @@ def check_class(name, data):
             raise ValueError(f"Invalid constant pool tag in {name}")
         index += 2 if tag in (5, 6) else 1
     read(2)  # access flags
-    if index != count or utf8.get(classes.get(number())) != name[:-6].encode("utf-8"):
+    this_class = utf8.get(classes.get(number()))
+    if index != count or this_class != name[:-6].encode("utf-8"):
         raise ValueError(f"Class identity mismatch: {name}")
     if any(not utf8.get(ref) for ref in classes.values()):
         raise ValueError(f"Invalid class name reference: {name}")
-    if number() not in classes or any(number() not in classes for _ in range(number())):
+    def valid_parent(ref):
+        return ref in classes and utf8[classes[ref]] != this_class
+
+    if not valid_parent(number()) or any(not valid_parent(number()) for _ in range(number())):
         raise ValueError(f"Invalid parent class or interface: {name}")
 
     def attributes(section):
