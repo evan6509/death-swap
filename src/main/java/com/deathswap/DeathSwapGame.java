@@ -149,7 +149,10 @@ final class DeathSwapGame {
         var players = match.alive().stream().map(lookup).toList();
         if (players.stream().anyMatch(p -> !connected(p) || transferring(p))) return false;
         try {
-            PlayerSwapper.swap(players, match.destinations(random));
+            if (!PlayerSwapper.swap(players, match.destinations(random))) {
+                reconcile();
+                return false;
+            }
             match.swapped();
             broadcast("Swapped! Next swap in " + intervalSeconds + " seconds.");
             return true;

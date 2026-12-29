@@ -15,7 +15,7 @@ TARGETS = {"26.2": "0.154.2", "26.3": "0.165.0"}
 
 PRODUCTION_CLASSES = {f"com/deathswap/{name}.class" for name in """
     DeathSwapCommands DeathSwapGame DeathSwapMod MatchRules NetworkConfig NetworkFiles
-    NetworkRoundCoordinator NetworkRoundCoordinator$Hold PlayerSwapper PlayerSwapper$Location
+    NetworkRoundCoordinator PlayerSwapper PlayerSwapper$Location
     SpectatorRecovery
 """.split()}
 
