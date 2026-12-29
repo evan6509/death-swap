@@ -22,7 +22,7 @@ class ServerAssetTests(unittest.TestCase):
             for version, complete, extra in (
                     ("1.0.0", True, ""), ("1.2.3", False, ""), ("1.2.3", True, ""),
                     ("1.2.3", True, "version: '2.0.0'"), ("1.2.3", True, "main: other.Plugin"),
-                    ("1.2.3", True, "name: Other")):
+                    ("1.2.3", True, "name: Other"), ("1.2.3", True, r'"ma\u0069n": other.Plugin')):
                 with ZipFile(path, "w") as jar:
                     jar.writestr("plugin.yml", f"name: DeathSwap\nmain: com.deathswap.DeathSwapPlugin\nversion: '{version}'\n{extra}\n")
                     for name in PRODUCTION_CLASSES:

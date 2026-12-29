@@ -1,5 +1,6 @@
 """Validate the server edition when preparing or checking a combined release."""
 import os
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -23,11 +24,18 @@ def server_assets(directory, version):
     with ZipFile(path) as archive:
         descriptor = archive.read("plugin.yml").decode().splitlines()
         expected = {"name": "DeathSwap", "main": "com.deathswap.DeathSwapPlugin", "version": f"'{version}'"}
-        for key, value in expected.items():
-            values = [line.partition(":")[2].strip() for line in descriptor
-                      if line and not line[0].isspace() and line.partition(":")[0].strip(" \"'") == key]
-            if values != [value]:
-                raise ValueError(f"Missing, duplicate or incorrect server plugin {key}: {path}")
+        # The checked-in descriptor uses plain top-level keys. Reject other
+        # YAML key forms so escapes, aliases and merges cannot redefine them.
+        fields = {}
+        for line in descriptor:
+            if not line or line[0].isspace() or line.startswith("#"):
+                continue
+            key, separator, value = line.partition(":")
+            if not separator or not re.fullmatch("[a-z][a-z-]*", key) or key in fields:
+                raise ValueError(f"Invalid or duplicate plugin descriptor key: {key}")
+            fields[key] = value.strip()
+        if any(fields.get(key) != value for key, value in expected.items()):
+            raise ValueError(f"Invalid server plugin identity or version: {path}")
         names = archive.namelist()
         if archive.testzip() or len(names) != len(set(names)) or not PRODUCTION_CLASSES <= set(names):
             raise ValueError(f"Invalid server plugin: {path}")
