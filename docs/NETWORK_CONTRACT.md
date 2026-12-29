@@ -44,7 +44,10 @@ publishing status. The backend replaces the heartbeat atomically every 20 ticks
 and forces writes on state transitions. The proxy treats status older
 than five seconds, wrong IDs/schema, or future timestamps as unavailable.
 `used.json` persists round/state identity outside the world so restarting a
-used world never makes it `ready` again. Restarting an interrupted active match
+used world never makes it `ready` again. During preparation it also records
+each reserved player's arrival position and motion before granting spectator
+movement. This private checkpoint survives a restart while players are waiting.
+Restarting an interrupted active match
 ends that round rather than falsely presenting its old world as fresh.
 
 ## Proxy commands: control.json
@@ -53,6 +56,8 @@ Fields: `schemaVersion`, `serverId`, `generationId`, `commandId` (UUID),
 `action`, `roundId` (UUID), `participants` (UUID strings), and
 `swapIntervalSeconds`. The backend ignores wrong generations and acknowledges
 accepted commands in `status.commandId`. Repeated IDs are idempotent.
+Ready and prepared backends check for commands every five ticks and on arrival.
+Only a vacated, ended backend checks for reset requests, every five ticks.
 
 - `activate`: claim an untouched world as the initial lobby. It becomes
   `waiting`; arrivals enter survival and a match starts after the countdown.
@@ -77,6 +82,8 @@ the next round. Disconnects alone do not trigger a fresh seed; a running round
 pauses until its active participants reconnect. Before play resumes, held
 participants return to their original dimension, position, facing, velocity
 and fall distance. The coordinator waits for outstanding dimension changes.
+If the backend cannot safely record or apply spectator mode, it pauses play
+and disconnects players who would otherwise be able to interfere.
 A first participant death persists
 one `endedRoundId`; later deaths cannot trigger another rotation for that round.
 

@@ -22,7 +22,11 @@ final class NetworkFiles {
     static final Gson JSON = new GsonBuilder().setPrettyPrinting().serializeNulls().create();
 
     static JsonObject read(Path file) throws IOException {
-        if (Files.size(file) > 65536) throw new IOException("Network file exceeds 64 KiB: " + file);
+        return read(file, 65536);
+    }
+
+    static JsonObject read(Path file, int maxBytes) throws IOException {
+        if (Files.size(file) > maxBytes) throw new IOException("Oversized network file: " + file);
         try {
             var value = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8));
             if (!value.isJsonObject()) throw new IOException("Expected a JSON object: " + file);
@@ -75,6 +79,13 @@ final class NetworkFiles {
             throw new IllegalArgumentException("Missing integer: " + key);
         }
         return entry.getAsBigDecimal().intValueExact();
+    }
+
+    static double number(JsonObject value, String key) {
+        var entry = value.get(key);
+        if (entry == null || !entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isNumber()
+                || !Double.isFinite(entry.getAsDouble())) throw new IllegalArgumentException("Invalid number: " + key);
+        return entry.getAsDouble();
     }
 
     static Set<UUID> roster(JsonObject value) {
