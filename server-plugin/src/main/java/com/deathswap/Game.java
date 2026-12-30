@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -25,6 +26,7 @@ final class Game {
     // Never send a rollback ahead of a slow original teleport.
     private final Map<UUID, CompletableFuture<Boolean>> lateMoves = new LinkedHashMap<>();
     private final Map<UUID, CompletableFuture<Boolean>> restoring = new LinkedHashMap<>();
+    private final Set<UUID> retryAfterRestore = new LinkedHashSet<>();
     private final Random random = new Random();
     private int interval = 300;
     private int recoveryTicks;
@@ -48,7 +50,10 @@ final class Game {
     void recover(UUID id, Player player) {
         if (online.get(id) != player) return;
         spectators.reconcile(id, player);
-        if (returns.containsKey(id)) rollback(id);
+        if (restoring.containsKey(id)) {
+            // A respawn may arrive before the global tick consumes a failed return.
+            retryAfterRestore.add(id);
+        } else if (returns.containsKey(id)) rollback(id);
     }
 
     void quit(UUID id, Player player) {
@@ -57,6 +62,7 @@ final class Game {
         if (swap != null) swap.disconnected(id);
         lateMoves.remove(id);
         restoring.remove(id);
+        retryAfterRestore.remove(id);
         eliminate(id, "disconnected");
         names.remove(id);
     }
@@ -234,12 +240,17 @@ final class Game {
                 rollback(id);
             }
         }
+        var retry = new LinkedHashSet<UUID>();
         restoring.entrySet().removeIf(entry -> {
             if (!entry.getValue().isDone()) return false;
-            if (Swap.succeeded(entry.getValue())) returns.remove(entry.getKey());
-            else platform.plugin.getLogger().warning("Rollback failed for " + entry.getKey() + ", retrying on join/respawn.");
+            UUID id = entry.getKey();
+            boolean recovered = retryAfterRestore.remove(id);
+            if (Swap.succeeded(entry.getValue())) returns.remove(id);
+            else if (recovered) retry.add(id);
+            else platform.plugin.getLogger().warning("Rollback failed for " + id + ", retrying on join/respawn.");
             return true;
         });
+        retry.forEach(this::rollback);
     }
 
     private void stop(String reason) {

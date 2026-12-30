@@ -41,7 +41,7 @@ def verify(directory, version=None):
     docker_name = f"death-swap-docker-{full_version}.zip"
     mod263_name = f"death-swap-{version}+mc26.3.jar"
     expected = {mod_name, mod263_name, plugin_name, docker_name}
-    server = server_assets(directory)
+    server = server_assets(directory, version)
     expected.update(jar.name for jar in server)
     present = {path.name for path in directory.iterdir()}
     if not expected <= present or present - expected - {"CHANGELOG.md", "SHA256SUMS"}:

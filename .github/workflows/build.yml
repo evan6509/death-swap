@@ -123,6 +123,10 @@ jobs:
           retention-days: 7
 
   server_plugin:
+    needs: version
+    if: ${{ !cancelled() && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
+    env:
+      DEATHSWAP_VERSION: ${{ needs.version.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

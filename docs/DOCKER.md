@@ -82,6 +82,12 @@ disabled so failed transfers cannot send players to a used or resetting world.
 
 ## Data and reset behavior
 
+The supervisor sets `pause-when-empty-seconds=0` on every backend. This keeps
+empty lobbies and standby worlds ticking so Velocity continues to see fresh
+heartbeats. A disconnect during the transfer countdown updates the expected
+roster. Once a match starts, a disconnected participant pauses it and the
+remaining players return to their pre-pause locations before play resumes.
+
 The Compose volume `death-swap_deathswap-data` retains all service data:
 
 - `server-a/`, `server-b/`, … contain each backend's world and config.

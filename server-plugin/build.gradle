@@ -1,7 +1,9 @@
 plugins { id 'java' }
 
 group = 'com.deathswap'
-version = '1.0.0'
+def defaults = new Properties()
+file('../gradle.properties').withInputStream { defaults.load(it) }
+version = System.getenv('DEATHSWAP_VERSION') ?: defaults.getProperty('mod_version')
 java { toolchain.languageVersion = JavaLanguageVersion.of(25) }
 
 repositories {
