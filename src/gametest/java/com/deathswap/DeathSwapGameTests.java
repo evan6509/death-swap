@@ -12,18 +12,22 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Relative;
+import net.minecraft.world.entity.PortalProcessor;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Portal;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -32,6 +36,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -136,6 +141,100 @@ public final class DeathSwapGameTests {
     }
 
     @GameTest
+    public void rejectedTeleportLeavesUnattemptedPlayerAlone(GameTestHelper helper) {
+        var a = player(helper, 1); var b = player(helper, 2); var c = player(helper, 3);
+        var fromA = a.position();
+        var fromC = c.position();
+        var velocity = new Vec3(1, -2, 3);
+        c.setDeltaMovement(velocity);
+        c.fallDistance = 24;
+        var destinations = new LinkedHashMap<UUID, UUID>();
+        destinations.put(a.getUUID(), b.getUUID());
+        destinations.put(b.getUUID(), c.getUUID());
+        destinations.put(c.getUUID(), a.getUUID());
+        ((TestPlayer) b).rejectNext = true;
+        try {
+            PlayerSwapper.swap(List.of(a, b, c), destinations);
+            throw new AssertionError("Rejected teleport reported success");
+        } catch (IllegalStateException expected) {
+            helper.assertTrue(a.position().equals(fromA), "First move was rolled back");
+            helper.assertTrue(c.position().equals(fromC) && c.getDeltaMovement().equals(velocity)
+                    && c.fallDistance == 24, "Rollback never touched the third player");
+        }
+        helper.succeed();
+    }
+
+    @GameTest
+    public void disconnectDuringLastMoveRollsBackAndPauses(GameTestHelper helper) throws IOException {
+        var a = (TestPlayer) player(helper, 1); var b = (TestPlayer) player(helper, 3);
+        var game = game(helper, List.of(a, b));
+        game.setManagedNetwork(true);
+        game.setInterval(10);
+        game.start(List.of(a, b));
+        a.setDeltaMovement(0, -1, 0);
+        a.fallDistance = 14;
+        var fromA = PlayerSwapper.Location.capture(a);
+        var fromB = PlayerSwapper.Location.capture(b);
+        int[] moves = {0};
+        a.afterMove = b.afterMove = () -> {
+            if (++moves[0] == 2) a.channel.close().syncUninterruptibly();
+        };
+        for (int tick = 0; tick < 200; tick++) game.tick();
+        helper.assertTrue(game.paused() && game.running() && game.status().contains("Swaps: 0"),
+                "Closing during the last move pauses without consuming the swap or rotating the world");
+        helper.assertTrue(fromA.equals(PlayerSwapper.Location.capture(a)) && fromB.equals(PlayerSwapper.Location.capture(b)),
+                "Rollback restores positions, velocity and fall distance");
+        game.stop("Test cleanup");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void stalePortalsCannotFireAfterSwap(GameTestHelper helper) {
+        var a = (TestPlayer) player(helper, 1); var b = (TestPlayer) player(helper, 3);
+        var nether = (Portal) Blocks.NETHER_PORTAL;
+        a.portalProcess = new PortalProcessor(nether, a.blockPosition());
+        int delay = nether.getPortalTransitionTime(a.level(), a);
+        for (int i = 0; i < delay; i++) {
+            helper.assertTrue(!a.portalProcess.processPortalTeleportation(a.level(), a, true), "Portal still charging");
+            a.portalProcess.setAsInsidePortalThisTick(true);
+        }
+        b.portalProcess = new PortalProcessor((Portal) Blocks.END_PORTAL, b.blockPosition());
+        PlayerSwapper.swap(List.of(a, b), Map.of(a.getUUID(), b.getUUID(), b.getUUID(), a.getUUID()));
+        a.tickPortal();
+        b.tickPortal();
+        helper.assertTrue(a.portalProcess == null && b.portalProcess == null && a.level() == helper.getLevel()
+                && b.level() == helper.getLevel(), "The next vanilla portal tick ignores both old entries");
+        helper.succeed();
+    }
+
+    @GameTest
+    public void endCreditsDeferDueSwapUntilAliveRespawn(GameTestHelper helper) throws IOException {
+        var server = helper.getLevel().getServer();
+        var a = player(helper, 1); var b = player(helper, 3);
+        var game = new DeathSwapGame(server, server.getPlayerList()::getPlayer, new SpectatorRecovery(recoveryFile(helper)));
+        game.setInterval(10);
+        game.start(List.of(a, b));
+        for (int tick = 0; tick < 199; tick++) game.tick();
+        a.getInventory().setItem(0, new ItemStack(Items.DIAMOND, 7));
+        a.teleportTo(server.getLevel(Level.END), 0.5, 100, 0.5, Set.of(), 0, 0, true);
+        a.hasChangedDimension();
+        a.showEndCredits();
+        for (int tick = 0; tick < 30; tick++) game.tick();
+        helper.assertTrue(a.wonGame && !a.isAlive() && game.isActiveParticipant(a.getUUID())
+                && game.status().contains("Swaps: 0"), "Credits keep the player alive in the match and the swap due");
+        a.connection.handleClientCommand(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+        var returned = server.getPlayerList().getPlayer(a.getUUID());
+        returned.hasChangedDimension();
+        var fromB = b.position();
+        game.tick();
+        game.tick();
+        helper.assertTrue(returned != a && returned.position().equals(fromB) && game.status().contains("Swaps: 1")
+                && returned.getInventory().getItem(0).getCount() == 7, "Alive respawn keeps items and swaps once");
+        game.stop("Test complete");
+        helper.succeed();
+    }
+
+    @GameTest
     public void timerTriggersSwapAndResets(GameTestHelper helper) throws IOException {
         var a = player(helper, 1); var b = player(helper, 3);
         var game = game(helper, List.of(a, b));
@@ -186,8 +285,16 @@ public final class DeathSwapGameTests {
         var a = player(helper, 1); var b = player(helper, 3);
         var game = game(helper, List.of(a, b));
         game.start(List.of(a, b));
-        a.setHealth(0); b.setHealth(0);
-        game.eliminate(a, "died"); game.eliminate(b, "died");
+        a.setHealth(0);
+        game.eliminate(a, "died");
+        try {
+            game.swapNow();
+            throw new AssertionError("Forced swap accepted after death");
+        } catch (IllegalStateException expected) {
+            helper.assertTrue(game.running(), "Forced swap cannot decide a winner mid-tick");
+        }
+        b.setHealth(0);
+        game.eliminate(b, "died");
         helper.assertTrue(game.running(), "Finish is deferred until end of tick");
         game.tick();
         helper.assertTrue(!game.running(), "All players eliminated ends the match");
@@ -216,6 +323,27 @@ public final class DeathSwapGameTests {
     }
 
     @GameTest
+    public void failedBulkSaveRetainsRecoveryUntilVerified(GameTestHelper helper) throws IOException {
+        var server = helper.getLevel().getServer();
+        var players = List.of(player(helper, 1), player(helper, 2), player(helper, 3));
+        var file = recoveryFile(helper);
+        var journal = new SpectatorRecovery(file);
+        int[] saves = {0};
+        var game = new DeathSwapGame(server, server.getPlayerList()::getPlayer, journal, () -> saves[0]++);
+        game.spectateAll(players);
+        server.getPlayerList().saveAll();
+        helper.assertTrue(!game.restorePlayers(players) && saves[0] == 1 && new SpectatorRecovery(file).pending().size() == 3,
+                "An unreported save failure retains all records on disk");
+        var retry = new DeathSwapGame(server, server.getPlayerList()::getPlayer, new SpectatorRecovery(file), () -> {
+            saves[0]++;
+            server.getPlayerList().saveAll();
+        });
+        helper.assertTrue(retry.restorePlayers(players) && saves[0] == 2 && new SpectatorRecovery(file).pending().isEmpty(),
+                "One verified bulk save clears the batch after restart");
+        helper.succeed();
+    }
+
+    @GameTest
     public void registeredEventsHandleDeathRespawnAndDisconnect(GameTestHelper helper) {
         var server = helper.getLevel().getServer();
         var a = player(helper, 1); var b = player(helper, 2); var c = player(helper, 3);
@@ -226,13 +354,15 @@ public final class DeathSwapGameTests {
             a.setHealth(0);
             a.die(a.damageSources().genericKill());
             helper.assertTrue(game.status().contains("2 players remain"), "Registered death hook eliminates player");
-            var respawned = server.getPlayerList().respawn(a, false, Entity.RemovalReason.KILLED);
+            a.connection.handleClientCommand(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+            var respawned = a.connection.player;
             helper.assertTrue(respawned.gameMode() == GameType.SPECTATOR, "Registered respawn hook sets spectator mode");
             // Drive the public Fabric callback, then vanilla's disconnect cleanup.
             ServerPlayConnectionEvents.DISCONNECT.invoker().onPlayDisconnect(b.connection, server);
-            helper.assertTrue(game.status().contains("1 players remain"), "Registered disconnect hook eliminates player");
+            helper.assertTrue(game.status().contains("2 players remain"), "Early networking callback cannot mutate the match");
             helper.assertTrue(b.gameMode() == GameType.SURVIVAL, "Disconnect hook does not change mode or send packets");
             b.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test disconnect")));
+            helper.assertTrue(game.status().contains("1 players remain"), "Server-thread leave eliminates exactly once");
             ServerTickEvents.END_SERVER_TICK.invoker().onEndTick(server);
             helper.assertTrue(!game.running(), "Registered tick hook resolves the winner");
             helper.assertTrue(respawned.gameMode() == GameType.SURVIVAL && c.gameMode() == GameType.SURVIVAL,
@@ -366,6 +496,29 @@ public final class DeathSwapGameTests {
     }
 
     @GameTest
+    public void forcedSwapReportsDeferredSuccessfulAndFailedMoves(GameTestHelper helper) throws Exception {
+        var a = player(helper, 1); var b = player(helper, 3);
+        var server = helper.getLevel().getServer();
+        var game = DeathSwapMod.game(server);
+        var dispatcher = new TestCommands(server.getCommands());
+        var source = a.createCommandSourceStack().withPermission(LevelBasedPermissionSet.GAMEMASTER);
+        try {
+            game.start(List.of(a, b));
+            b.teleportTo(server.getLevel(Level.NETHER), 0.5, 100, 0.5, Set.of(), 0, 0, true);
+            helper.assertTrue(dispatcher.execute("deathswap swap", source) == 0 && game.running(),
+                    "Pending dimension change defers the command");
+            b.hasChangedDimension();
+            helper.assertTrue(dispatcher.execute("deathswap swap", source) == 1, "Successful swap returns one");
+            a.hasChangedDimension();
+            b.hasChangedDimension();
+            ((TestPlayer) b).rejectNext = true;
+            helper.assertTrue(dispatcher.execute("deathswap swap", source) == 0 && !game.running(),
+                    "Rejected teleport stops the match and returns failure");
+        } finally { game.stop("Test cleanup"); }
+        helper.succeed();
+    }
+
+    @GameTest
     public void commandsRequireOperatorPermission(GameTestHelper helper) throws Exception {
         var player = player(helper, 1);
         var dispatcher = new TestCommands(helper.getLevel().getServer().getCommands());
@@ -403,6 +556,30 @@ public final class DeathSwapGameTests {
         return player(helper, x, "DeathSwapTest" + x, false);
     }
 
+    private static final class TestPlayer extends ServerPlayer {
+        boolean rejectNext;
+        EmbeddedChannel channel;
+        Runnable afterMove;
+
+        TestPlayer(ServerLevel level, CommonListenerCookie cookie) {
+            super(level.getServer(), level, cookie.gameProfile(), cookie.clientInformation());
+        }
+
+        void tickPortal() { handlePortal(); }
+
+        @Override
+        public boolean teleportTo(ServerLevel level, double x, double y, double z, Set<Relative> relative,
+                                  float yaw, float pitch, boolean resetCamera) {
+            if (rejectNext) {
+                rejectNext = false;
+                return false;
+            }
+            boolean moved = super.teleportTo(level, x, y, z, relative, yaw, pitch, resetCamera);
+            if (moved && afterMove != null) afterMove.run();
+            return moved;
+        }
+    }
+
     private static ServerPlayer player(GameTestHelper helper, int x, String name, boolean operator) {
         var server = helper.getLevel().getServer();
         var cookie = CommonListenerCookie.createInitial(new GameProfile(UUID.randomUUID(), name), false);
@@ -410,12 +587,14 @@ public final class DeathSwapGameTests {
                 ? new ServerPlayer(server, helper.getLevel(), cookie.gameProfile(), cookie.clientInformation()) {
                     @Override public PermissionSet permissions() { return LevelBasedPermissionSet.GAMEMASTER; }
                 }
-                : new ServerPlayer(server, helper.getLevel(), cookie.gameProfile(), cookie.clientInformation());
+                : new TestPlayer(helper.getLevel(), cookie);
         var connection = new Connection(PacketFlow.SERVERBOUND);
         var channel = new EmbeddedChannel(connection);
+        if (player instanceof TestPlayer testPlayer) testPlayer.channel = channel;
         server.getPlayerList().placeNewPlayer(connection, player, cookie);
         helper.runBeforeTestEnd(() -> {
-            server.getPlayerList().remove(player);
+            var current = server.getPlayerList().getPlayer(player.getUUID());
+            if (current != null) server.getPlayerList().remove(current);
             channel.close();
             player.discard();
         });
