@@ -32,7 +32,10 @@ final class RoundController {
     private final Connections connections;
     private final LongSupplier clock;
     private final Map<String, BackendStatus> statuses = new HashMap<>();
-    private final Set<UUID> connecting = new HashSet<>();
+    private final Set<UUID> connecting = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private record Route(String server, long updatedAt, Set<String> reserved) {}
+    private volatile Route published;
+    private volatile String description = "Death Swap initializing";
     private State state;
 
     RoundController(NetworkConfig config, Path stateFile, Connections connections, LongSupplier clock) throws IOException {
@@ -45,14 +48,23 @@ final class RoundController {
         validateState();
     }
 
-    /** Single synchronized poll: API event threads and async connections share this lock. */
+    /** Only polls serialize. Routing and connection completions never wait for disk. */
     synchronized void tick() throws IOException {
+        try { poll(); }
+        finally {
+            publishRoute();
+            description = describeState();
+        }
+    }
+
+    private void poll() throws IOException {
         refreshStatuses();
         retireRegeneratedWorlds();
         if (state.activeServer == null) {
             initialize();
             return;
         }
+        if (state.transfer == null || "resetting".equals(state.transfer.phase)) reconcileDestination();
         if (state.transfer != null) {
             advanceTransfer();
             return;
@@ -82,27 +94,83 @@ final class RoundController {
     }
 
     /** All initial joins, manual changes, and reconnects are restricted to the one current round. */
-    synchronized Optional<String> route() {
-        if (state.transfer != null) {
-            Transfer transfer = state.transfer;
-            if (transfer.destination == null) return Optional.empty();
-            BackendStatus destination = matching(transfer.destination, transfer.destinationGeneration);
-            if (destination != null && transfer.roundId.equals(destination.roundId)
-                && transfer.commandId.equals(destination.commandId)
-                && Set.of("prepared", "running", "waiting", "ended").contains(destination.state)) {
-                return Optional.of(transfer.destination);
-            }
+    Optional<String> route() { return route(null); }
+
+    Optional<String> route(UUID player) {
+        Route route = published;
+        long now = clock.getAsLong();
+        if (route == null || route.updatedAt > now || now - route.updatedAt > config.statusStaleSeconds * 1000L
+                || player != null && route.reserved != null && !route.reserved.contains(player.toString()))
             return Optional.empty();
-        }
-        BackendStatus active = matching(state.activeServer, state.activeGeneration);
-        if (active != null && state.activeCommandId.equals(active.commandId)
-            && Set.of("waiting", "running", "ended", "prepared").contains(active.state)) {
-            return Optional.of(state.activeServer);
-        }
-        return Optional.empty();
+        return Optional.of(route.server);
     }
 
-    synchronized String describe() {
+    private void publishRoute() {
+        Transfer t = state.transfer;
+        String name = t == null ? state.activeServer : t.destination;
+        BackendStatus status = matching(name, t == null ? state.activeGeneration : t.destinationGeneration);
+        String command = t == null ? state.activeCommandId : t.commandId;
+        String round = t == null ? state.activeRoundId : t.roundId;
+        Route next = null;
+        if (status != null && command != null && command.equals(status.commandId) && round.equals(status.roundId)
+                && Set.of("prepared", "running", "waiting", "ended").contains(status.state)) {
+            // Until the expected players arrive, every free slot may be needed for a retry.
+            Set<String> reserved = null;
+            if ("prepared".equals(status.state) || t != null && !"resetting".equals(t.phase)) {
+                var expected = t == null ? status.participants : t.participants;
+                if (!new HashSet<>(status.onlinePlayers).containsAll(expected))
+                    reserved = Set.copyOf(expected);
+            }
+            next = new Route(name, status.updatedAt, reserved);
+        }
+        published = next;
+    }
+
+    /** A reset may finish before the prepared countdown. Persist any outstanding
+     * correction across promotion and restart until Fabric accepts or finalizes it. */
+    private void reconcileDestination() throws IOException {
+        Transfer t = state.transfer;
+        String name = t == null ? state.activeServer : t.destination;
+        String generation = t == null ? state.activeGeneration : t.destinationGeneration;
+        String round = t == null ? state.activeRoundId : t.roundId;
+        String command = t == null ? state.activeCommandId : t.commandId;
+        BackendStatus status = matching(name, generation);
+        if (status == null || !round.equals(status.roundId) || !BackendStatus.uuid(status.commandId)) return;
+        if ("prepared".equals(status.state)) {
+            if (state.correction == null && !command.equals(status.commandId)) return;
+            var online = connections.onlinePlayers();
+            var roster = status.participants.stream().filter(id -> online.contains(UUID.fromString(id))).toList();
+            if (!status.participants.equals(roster) || !command.equals(status.commandId)) {
+                if (!roster.equals(state.correction)) {
+                    State next = state.copy();
+                    next.correction = roster;
+                    if (t == null) next.activeCommandId = id();
+                    else {
+                        next.transfer.commandId = id();
+                        next.transfer.participants = roster;
+                    }
+                    commit(next);
+                }
+                writeControl(name, generation, t == null ? state.activeCommandId : state.transfer.commandId,
+                        "prepare", round, roster);
+                return;
+            }
+        } else if (!Set.of("running", "waiting", "ended").contains(status.state)) return;
+        if (state.correction != null) {
+            State next = state.copy();
+            next.correction = null;
+            if (t == null) next.activeCommandId = status.commandId;
+            else {
+                next.transfer.commandId = status.commandId;
+                next.transfer.participants = status.participants;
+            }
+            commit(next);
+        }
+    }
+
+    String describe() { return description; }
+
+    private String describeState() {
         String active = state.activeServer == null ? "awaiting a fresh backend" : state.activeServer;
         if (state.transfer == null) {
             BackendStatus status = statuses.get(state.activeServer);
@@ -115,7 +183,7 @@ final class RoundController {
 
     private void initialize() throws IOException {
         // Losing proxy state must not split an occupied/used deployment into a second round.
-        if (statuses.values().stream().anyMatch(s -> !"ready".equals(s.state) && !"stopped".equals(s.state))
+        if (statuses.size() != config.backendServers.size() || statuses.values().stream().anyMatch(s -> !"ready".equals(s.state))
             || config.backendServers.keySet().stream().anyMatch(name -> !connections.playersOn(name).isEmpty())) return;
         String destination = freshDestination(null);
         if (destination == null) return;
@@ -182,6 +250,7 @@ final class RoundController {
         }
         if (!"connecting".equals(t.phase) || !t.roundId.equals(destination.roundId)
             || !Set.of("prepared", "running", "waiting", "ended").contains(destination.state)) return;
+        publishRoute();
         connectMissing(t);
 
         // Heartbeat and Velocity must agree. A successful future alone is not enough to delete a world.
@@ -207,6 +276,13 @@ final class RoundController {
         boolean acknowledged = t.sourceGeneration.equals(source.generationId)
             && "resetting".equals(source.state) && source.playerCount == 0
             && t.resetRequestId.equals(source.resetRequestId);
+        if (acknowledged && t.resetRequestedAt == null) {
+            if (!Files.exists(config.resetFile(t.source))) throw new IOException("Missing legacy reset request");
+            writeReset(t);
+            t = state.transfer;
+        }
+        if (acknowledged && (source.resetRequestedAt == null || !source.resetRequestedAt.equals(t.resetRequestedAt)))
+            throw new IOException("Reset receipt timestamp disagrees with transaction for " + t.source);
         boolean regenerated = !t.sourceGeneration.equals(source.generationId);
         if (!acknowledged && !regenerated) {
             if (t.sourceGeneration.equals(source.generationId) && "ended".equals(source.state)
@@ -254,9 +330,7 @@ final class RoundController {
             connecting.add(player);
             try {
                 connections.connect(player, t.destination).orTimeout(10, TimeUnit.SECONDS)
-                    .whenComplete((ignored, error) -> {
-                        synchronized (RoundController.this) { connecting.remove(player); }
-                    });
+                    .whenComplete((ignored, error) -> connecting.remove(player));
             } catch (RuntimeException e) {
                 connecting.remove(player);
             }
@@ -315,7 +389,7 @@ final class RoundController {
                 Reset pending = JsonFiles.read(config.resetFile(t.source), Reset.class);
                 if (pending.schemaVersion() != 1 || !config.backendServers.get(t.source).serverId.equals(pending.serverId())
                     || !t.sourceGeneration.equals(pending.generationId()) || !t.resetRequestId.equals(pending.requestId())
-                    || pending.requestedAt() < 0) throw new IOException("Pending reset does not match transfer transaction");
+                    || pending.requestedAt() == null || pending.requestedAt() < 0 || pending.requestedAt() > clock.getAsLong()) throw new IOException("Pending reset does not match transfer transaction");
                 requestedAt = pending.requestedAt();
             }
             State next = state.copy();
@@ -336,6 +410,11 @@ final class RoundController {
         if (state.schemaVersion != 1 || state.usedGenerations == null || state.retiredGenerations == null
             || !state.usedGenerations.stream().allMatch(BackendStatus::uuid)
             || !BackendStatus.nullableUuid(state.lastEndedRoundId)) throw new IOException("Invalid proxy state");
+        if (state.correction != null && (state.activeServer == null || state.correction.size() > 1024
+            || state.transfer != null && !"resetting".equals(state.transfer.phase)
+            || !state.correction.stream().allMatch(BackendStatus::uuid)
+            || new HashSet<>(state.correction).size() != state.correction.size()))
+            throw new IOException("Invalid pending roster correction");
         for (var entry : state.retiredGenerations.entrySet()) {
             if (!config.backendServers.containsKey(entry.getKey()) || !BackendStatus.uuid(entry.getValue())
                 || !state.usedGenerations.contains(entry.getValue())) throw new IOException("Invalid retired generation identity");
@@ -371,7 +450,7 @@ final class RoundController {
 
     record Control(int schemaVersion, String serverId, String generationId, String commandId,
                    String action, String roundId, List<String> participants, int swapIntervalSeconds) { }
-    record Reset(int schemaVersion, String serverId, String generationId, String requestId, long requestedAt) { }
+    record Reset(int schemaVersion, String serverId, String generationId, String requestId, Long requestedAt) { }
 
     static final class State {
         int schemaVersion = 1;
@@ -382,6 +461,7 @@ final class RoundController {
         String lastEndedRoundId;
         Set<String> usedGenerations = new LinkedHashSet<>();
         Map<String, String> retiredGenerations = new LinkedHashMap<>();
+        List<String> correction;
         Transfer transfer;
 
         State copy() {
@@ -393,6 +473,7 @@ final class RoundController {
             copy.lastEndedRoundId = lastEndedRoundId;
             copy.usedGenerations = new LinkedHashSet<>(usedGenerations);
             copy.retiredGenerations = new LinkedHashMap<>(retiredGenerations);
+            copy.correction = correction;
             copy.transfer = transfer == null ? null : transfer.copy();
             return copy;
         }

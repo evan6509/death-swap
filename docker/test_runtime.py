@@ -50,7 +50,8 @@ class RuntimeTests(unittest.TestCase):
                    "requestId": str(uuid.uuid4()), "requestedAt": now - 1_000}
         status = {"schemaVersion": 1, "serverId": "a", "generationId": self.identity["generationId"],
                   "bootId": str(uuid.uuid4()), "state": "resetting", "playerCount": 0,
-                  "onlinePlayers": [], "updatedAt": now, "resetRequestId": request["requestId"]}
+                  "onlinePlayers": [], "updatedAt": now, "resetRequestId": request["requestId"],
+                  "resetRequestedAt": request["requestedAt"]}
         status.update(status_changes)
         runtime.atomic_json(self.supervisor.request_file, request)
         runtime.atomic_json(self.supervisor.status_file, status)
@@ -93,6 +94,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn(f"level-seed={self.identity['seed']}\n", properties)
         self.assertIn("online-mode=false\n", properties)
         self.assertIn("gamemode=survival\n", properties)
+        self.assertIn("pause-when-empty-seconds=0\n", properties)
         network = runtime.read_json(self.supervisor.protocol_dir / "network.json")
         self.assertEqual(self.identity["generationId"], network["generationId"])
         self.assertTrue((self.supervisor.data_dir / "world" / "playerdata" / "player.dat").exists())
@@ -112,12 +114,23 @@ class RuntimeTests(unittest.TestCase):
             {"state": "ended"}, {"state": "ready"}, {"state": "stopped"},
             {"generationId": str(uuid.uuid4())}, {"serverId": "b"}, {"schemaVersion": 2},
             {"schemaVersion": True}, {"updatedAt": now - 5_001}, {"updatedAt": now + 60_000},
-            {"resetRequestId": str(uuid.uuid4())}, {"bootId": "not-a-uuid"},
+            {"resetRequestId": str(uuid.uuid4())}, {"resetRequestedAt": now + 1000}, {"bootId": "not-a-uuid"},
         ]
         for changed in bad_status:
             with self.subTest(changed=changed):
                 self.handshake(**changed)
                 self.assertIsNone(self.supervisor.reset_authorization(self.identity, int(time.time() * 1000)))
+
+    def test_invalid_request_time_rejected(self):
+        for value in (None, -1, 1.5, 1.0, 2**63):
+            request, status, now = self.handshake()
+            if value is None:
+                del request["requestedAt"]
+            else:
+                request["requestedAt"] = value
+            runtime.atomic_json(self.supervisor.request_file, request)
+            self.assertFalse(self.supervisor.matching_request(request, self.identity))
+            self.assertIsNone(self.supervisor.reset_authorization(self.identity, now))
 
     def test_stale_generation_request_rejected(self):
         request, status, now = self.handshake()
@@ -281,7 +294,7 @@ request = {'schemaVersion':1,'serverId':'a','generationId':identity['generationI
            'requestId':str(uuid.uuid4()),'requestedAt':now}
 status = {'schemaVersion':1,'serverId':'a','generationId':identity['generationId'],
           'bootId':str(uuid.uuid4()),'state':'resetting','playerCount':0,'onlinePlayers':[],
-          'updatedAt':now,'resetRequestId':request['requestId']}
+          'updatedAt':now,'resetRequestId':request['requestId'],'resetRequestedAt':request['requestedAt']}
 (protocol / 'reset.request.json').write_text(json.dumps(request))
 (protocol / 'status.json').write_text(json.dumps(status))
 time.sleep(10)

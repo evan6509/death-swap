@@ -227,6 +227,53 @@ class GameTest {
         assertEquals(java.util.Set.of(a.origin, b.origin, c.origin), targets);
     }
 
+    @Test void delayedBatchRechecksStopAndSessionBeforeChangingMode() throws IOException {
+        List<Runnable> storage = new ArrayList<>();
+        var spectators = new Spectators(new Platform(plugin) {
+            @Override void persist(Runnable write) { storage.add(write); }
+        }, new SpectatorRecovery(file));
+        for (User user : List.of(a, b)) {
+            spectators.eliminate(user.id);
+            spectators.reconcile(user.id, user.player);
+            assertTrue(spectators.pending(user.id));
+            assertEquals(GameMode.SURVIVAL, user.mode);
+        }
+        assertEquals(1, storage.size());
+        spectators.quit(a.id);
+        spectators.end();
+        storage.removeFirst().run();
+        verify(a.player, never()).setGameMode(any());
+        verify(b.player, never()).setGameMode(any());
+        verify(b.player).saveData();
+        assertEquals(java.util.Set.of(a.id), new SpectatorRecovery(file).pending());
+        spectators.close();
+    }
+
+    @Test void invalidSnapshotsExpireAcrossRetries() {
+        command("start");
+        ticks(1);
+        when(a.player.isValid()).thenReturn(false);
+        command("swap");
+        ticks(602);
+        assertTrue(game.status().startsWith("No match"));
+        verify(log).warning(contains("timed out"));
+        verify(b.player, atMost(125)).getLocation();
+    }
+
+    @Test void operatorRetriesSettledReturnOnline() {
+        when(a.player.teleport(b.origin)).thenReturn(false);
+        when(a.player.teleport(a.origin)).thenReturn(false, true);
+        command("start");
+        ticks(1);
+        command("swap");
+        ticks(2);
+        assertTrue(game.status().contains("Pending returns: 1"));
+        command("retry", "A");
+        ticks(1);
+        verify(a.player, times(2)).teleport(a.origin);
+        assertFalse(game.status().contains("Pending returns"));
+    }
+
     @Test void dimensionTransferDefersForcedSwap() {
         command("start");
         ticks(1);

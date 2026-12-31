@@ -44,11 +44,14 @@ version change alone is not the compatibility evidence.
 
 ## Release and deployment scope
 
-CI builds and verifies both targets sequentially, then stages four deliverables:
+The Fabric job builds and verifies both targets sequentially, then stages four deliverables:
 two mod JARs, the shared Velocity plugin, and the original
 `death-swap-docker-VERSION+mc26.2.zip`. Release checks require both mod JARs,
 verify their exact metadata, include both in checksums, and verify downloaded
-bytes before publication. Release regression tests simulate GitHub operations.
+bytes before publication. A separate job tests the standalone server plugin
+on both targets. Combined releases verify this fifth artifact against the
+selected version, Java 25 class headers, entrypoint and regional adapter.
+Release regression tests simulate GitHub operations.
 
 Docker, FabricProxy-Lite, and the deployment instructions remain on 26.2.
 No 26.3 Docker bundle or deployment compatibility is claimed. The published

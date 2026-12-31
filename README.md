@@ -132,7 +132,9 @@ themselves do not resume after a restart.
 
 In Docker mode, rounds start and rotate automatically. `/deathswap status` and
 `/deathswapnetwork status` report gameplay and proxy progress; `/deathswap swap`
-can force a location swap during an active, unpaused round. Start, except, stop, and
+can force a location swap during an active, unpaused round. A failed managed
+teleport pauses the round until an operator fixes the cause and runs
+`/deathswap retry`. Start, except, stop, and
 interval commands are for ordinary single-server mode. Change Docker timing in
 `.env` and recreate the services with `./docker/compose.py up -d`.
 
@@ -142,7 +144,7 @@ interval commands are for ordinary single-server mode. Change Docker timing in
 | `/deathswap start [players] [additional names...]` | Start with all eligible players, a selector, or listed online names | Operator level 2 |
 | `/deathswap except <username>` | Start with all eligible players except the named online player | Operator level 2 |
 | `/deathswap stop` | Cancel the match and restore spectators | Operator level 2 |
-| `/deathswap swap` | Force a swap and reset the timer | Operator level 2 |
+| `/deathswap swap` | Request a swap, deferred during dimension changes, and reset the timer on success | Operator level 2 |
 | `/deathswap interval <seconds>` | Set the next match's interval, 10–86400 seconds | Operator level 2 |
 
 Stop the current match before changing its interval. The interval is held in
@@ -173,6 +175,8 @@ The default local distributable is `build/libs/death-swap-1.0.0+mc26.2.jar`.
 Setting `DEATHSWAP_MINECRAFT=26.3` selects the matching Minecraft/Fabric API
 and writes `build/26.3/libs/death-swap-1.0.0+mc26.3.jar`, with its GameTest
 world, reports, resources, and compiled classes isolated under `build/26.3`.
+Every GameTest launch gets a fresh Loom run directory under `gametest/<UUID>`
+or `linked-tests/<UUID>` in the selected build directory.
 Only `26.2` and `26.3` are accepted. The default remains `26.2`.
 Both artifacts declare their exact Minecraft version, Loader `>=0.19.3`,
 and Java `>=25`; API floors are `>=0.154.2` and `>=0.165.0`, respectively.
@@ -226,6 +230,9 @@ Choose the appropriate artifact (where `VERSION` is the release version):
   players need no client mod. Do not install a sources JAR.
 - `death-swap-VERSION+mc26.3.jar`: matching mod for Minecraft 26.3 with Fabric
   API `0.165.0+26.3`. Install only the mod JAR matching your Minecraft version.
+- Combined releases also include `death-swap-server.jar` for standalone Spigot,
+  Paper, Purpur and Folia installations. The release version appears in
+  `plugin.yml`. See the [server plugin guide](server-plugin/README.md).
 - `death-swap-proxy-VERSION.jar`: matching Java 25 Velocity 4.0 controller for
   fresh-world networks. It requires the matching mod and reset supervisor;
   use the Docker bundle for the complete setup.
@@ -245,7 +252,7 @@ commit gets the next patch above all existing numeric `vMAJOR.MINOR.PATCH`
 tags/releases, including drafts. Raising `mod_version` above that history starts
 that requested version. Rerunning the same commit reuses its existing release
 or unfinished tag/draft; published assets and tags are never overwritten.
-Published-release retries download the existing assets, compare the four build
+Published-release retries download the existing assets, compare the staged build
 deliverables byte for byte, and verify the published checksum manifest, notes,
 JAR metadata, and ZIP contents. Verification failures leave the release unchanged
 and fail the run; they do not silently accept matching asset names.

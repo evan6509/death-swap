@@ -39,9 +39,10 @@ class CapacityTests(unittest.TestCase):
         supervisor.data_dir.mkdir(parents=True, exist_ok=True)
         # Replace even duplicate old backend limits, while retaining unrelated settings.
         properties_file = supervisor.data_dir / "server.properties"
-        properties_file.write_text("max-players=20\nmax-players=12\nmotd=Retained setting\n")
+        properties_file.write_text("pause-when-empty-seconds=60\nmax-players=20\nmax-players=12\nmotd=Retained setting\n")
         supervisor.prepare_server(supervisor.identity())
         properties = properties_file.read_text()
+        self.assertEqual(["0"], re.findall(r"^pause-when-empty-seconds=(.*)$", properties, re.MULTILINE))
         backend_limits = re.findall(r"^max-players=(\d+)$", properties, re.MULTILINE)
         self.assertEqual(1, len(backend_limits))
         self.assertIn("motd=Retained setting\n", properties)
@@ -62,13 +63,13 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual((64, 64), self.rendered_capacities(64))
 
     def test_capacity_bounds_are_accepted_in_both_rendered_configs(self):
-        for maximum in (1, 1_024):
+        for maximum in (2, 1_024):
             with self.subTest(maximum=maximum):
                 self.assertEqual((maximum, maximum), self.rendered_capacities(maximum))
 
     def test_invalid_capacity_is_rejected_for_proxy_and_backend(self):
         for mode in ("server", "proxy"):
-            for maximum in ("", "0", "1025", "-1", "1.5", "many", "100 extra", "true"):
+            for maximum in ("", "0", "1", "1025", "-1", "1.5", "many", "100 extra", "true"):
                 with self.subTest(mode=mode, maximum=maximum), self.assertRaisesRegex(ValueError, "MAX_PLAYERS"):
                     runtime.RuntimeConfig.from_env({**self.env, "MODE": mode, "MAX_PLAYERS": maximum})
 

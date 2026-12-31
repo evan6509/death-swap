@@ -111,7 +111,7 @@ public final class DeathSwapPlugin extends JavaPlugin implements Listener {
     @Override public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         boolean admin = sender.hasPermission("deathswap.admin");
         if (args.length == 1) {
-            var options = admin ? List.of("status", "start", "except", "swap", "interval", "stop") : List.of("status");
+            var options = admin ? List.of("status", "start", "except", "swap", "retry", "interval", "stop") : List.of("status");
             return options.stream().filter(s -> s.startsWith(args[0].toLowerCase(java.util.Locale.ROOT))).toList();
         }
         if (admin && (args[0].equalsIgnoreCase("start") || args[0].equalsIgnoreCase("except"))) return null;

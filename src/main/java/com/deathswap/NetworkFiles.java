@@ -22,9 +22,11 @@ final class NetworkFiles {
     static final Gson JSON = new GsonBuilder().setPrettyPrinting().serializeNulls().create();
 
     static JsonObject read(Path file) throws IOException {
-        if (Files.size(file) > 65536) throw new IOException("Network file exceeds 64 KiB: " + file);
-        try {
-            var value = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8));
+        try (var input = Files.newInputStream(file)) {
+            var bytes = input.readNBytes(65537);
+            if (bytes.length > 65536) throw new IOException("Network file exceeds 64 KiB: " + file);
+            var text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes));
+            var value = JsonParser.parseString(text.toString());
             if (!value.isJsonObject()) throw new IOException("Expected a JSON object: " + file);
             return value.getAsJsonObject();
         } catch (JsonParseException | IllegalStateException e) {
@@ -33,17 +35,21 @@ final class NetworkFiles {
     }
 
     static void write(Path file, JsonObject value) throws IOException {
+        write(file, value, true);
+    }
+
+    static void write(Path file, JsonObject value, boolean durable) throws IOException {
         Files.createDirectories(file.toAbsolutePath().getParent());
         Path temporary = Files.createTempFile(file.toAbsolutePath().getParent(), ".deathswap-", ".tmp");
         try {
             Files.writeString(temporary, JSON.toJson(value) + "\n", StandardCharsets.UTF_8);
-            try (var output = FileChannel.open(temporary, StandardOpenOption.WRITE)) { output.force(true); }
+            if (durable) try (var output = FileChannel.open(temporary, StandardOpenOption.WRITE)) { output.force(true); }
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {
                 throw new IOException("Death Swap network requires atomic rename: " + file, e);
             }
-            try (var directory = FileChannel.open(file.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
+            if (durable) try (var directory = FileChannel.open(file.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
                 directory.force(true);
             }
         } finally { Files.deleteIfExists(temporary); }
@@ -58,6 +64,15 @@ final class NetworkFiles {
     }
 
     static UUID uuid(JsonObject value, String key) { return UUID.fromString(text(value, key)); }
+
+    static long timestamp(JsonObject value, String key) {
+        var entry = value.get(key);
+        if (entry == null || !entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isNumber()
+                || !entry.getAsString().matches("[0-9]{1,19}")) throw new IllegalArgumentException("Invalid " + key);
+        long time = Long.parseLong(entry.getAsString());
+        if (time > System.currentTimeMillis()) throw new IllegalArgumentException("Future " + key);
+        return time;
+    }
 
     static int integer(JsonObject value, String key) {
         var entry = value.get(key);

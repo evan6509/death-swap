@@ -44,6 +44,8 @@ final class DeathSwapCommands {
                         if (!game.running()) throw new IllegalStateException("No Death Swap match is running.");
                         game.stop("Match stopped by an operator.");
                     })));
+            root.then(Commands.literal("retry").requires(DeathSwapCommands::operator)
+                    .executes(context -> execute(context, DeathSwapGame::retrySwap)));
             root.then(Commands.literal("swap").requires(DeathSwapCommands::operator)
                     .executes(context -> execute(context, DeathSwapGame::swapNow)));
             root.then(Commands.literal("interval").requires(DeathSwapCommands::operator)

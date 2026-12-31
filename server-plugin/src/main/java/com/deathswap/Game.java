@@ -26,6 +26,7 @@ final class Game {
     private final Map<UUID, CompletableFuture<Boolean>> lateMoves = new LinkedHashMap<>();
     private final Map<UUID, CompletableFuture<Boolean>> restoring = new LinkedHashMap<>();
     private final Random random = new Random();
+    private static final int MAX_RETURNS = 4096;
     private int interval = 300;
     private int recoveryTicks;
     private Start starting;
@@ -54,6 +55,7 @@ final class Game {
     void quit(UUID id, Player player) {
         if (online.get(id) != player) return;
         online.remove(id);
+        spectators.quit(id);
         if (swap != null) swap.disconnected(id);
         lateMoves.remove(id);
         restoring.remove(id);
@@ -67,7 +69,7 @@ final class Game {
             starting = null;
         }
         if (match == null || !match.eliminate(id)) return;
-        if (swap != null && swap.abort()) {
+        if (swap != null && swap.eliminated(id)) {
             // Nobody moved. Rebuild the cycle with the remaining players.
             swap = null;
             due = !match.finished();
@@ -95,11 +97,20 @@ final class Game {
                     if (swap != null || due) throw new IllegalStateException("Swap already in progress.");
                     due = true;
                 }
+                case "retry" -> {
+                    if (args.length != 2) throw new IllegalArgumentException("Use /deathswap retry <name>.");
+                    UUID id = named(args[1]);
+                    if (!returns.containsKey(id)) throw new IllegalStateException("No return pending.");
+                    if (lateMoves.containsKey(id) || restoring.containsKey(id))
+                        throw new IllegalStateException("Movement still in progress.");
+                    rollback(id);
+                    reply.accept("Return requested for " + names.get(id) + ".");
+                }
                 case "stop" -> {
                     if (match == null && starting == null) throw new IllegalStateException("No match running.");
                     stop("Match stopped by an operator.");
                 }
-                default -> reply.accept("Use status, start, except, swap, interval or stop.");
+                default -> reply.accept("Use status, start, except, swap, retry, interval or stop.");
             }
         } catch (NumberFormatException e) {
             reply.accept("Use 10 to 86400 seconds.");
@@ -132,6 +143,8 @@ final class Game {
                 else selected.add(named(arg));
             }
         }
+        if (selected.size() + returns.size() > MAX_RETURNS)
+            throw new IllegalStateException("Recovery capacity reached. Resolve pending returns before starting.");
         var candidates = new LinkedHashMap<UUID, Candidate>();
         for (UUID id : selected) {
             var player = online.get(id);
@@ -214,7 +227,7 @@ final class Game {
             match.swapped();
             broadcast("Swapped! Next swap in " + interval + " seconds.");
         }
-        due = outcome == Swap.Result.RETRY;
+        due = false;
         swap = null;
     }
 
@@ -237,7 +250,7 @@ final class Game {
         restoring.entrySet().removeIf(entry -> {
             if (!entry.getValue().isDone()) return false;
             if (Swap.succeeded(entry.getValue())) returns.remove(entry.getKey());
-            else platform.plugin.getLogger().warning("Rollback failed for " + entry.getKey() + ", retrying on join/respawn.");
+            else platform.plugin.getLogger().warning("Rollback failed for " + entry.getKey() + ", use /deathswap retry <name> or rejoin.");
             return true;
         });
     }
@@ -256,13 +269,20 @@ final class Game {
         if (swap != null) swap.abort();
         spectators.end();
         online.forEach(spectators::shutdown);
+        spectators.close();
     }
 
     String status() {
+        String text = matchStatus();
+        return returns.isEmpty() ? text : text + " Pending returns: " + returns.size()
+                + ", in flight: " + (lateMoves.size() + restoring.size()) + ".";
+    }
+
+    private String matchStatus() {
         if (starting != null) return "Checking participants.";
         if (match == null) return "No match running. Swap interval: " + interval + " seconds.";
         return match.alive().size() + " players remain: " + String.join(", ", match.alive().stream().map(names::get).toList())
-                + ". Next swap in " + match.secondsRemaining() + " seconds. Swaps: " + match.swaps() + ".";
+                + (swap == null ? ". Next swap in " + match.secondsRemaining() + " seconds." : ". Swap in progress.") + " Swaps: " + match.swaps() + ".";
     }
 
     private void broadcast(String text) {

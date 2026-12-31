@@ -11,10 +11,18 @@ import java.util.Set;
 import java.util.UUID;
 
 final class PlayerSwapper {
-    private record Location(ServerLevel level, Vec3 position, float yaw, float pitch) {
+    record Location(ServerLevel level, Vec3 position, float yaw, float pitch) {
         static Location capture(ServerPlayer player) {
             return new Location(player.level(), player.position(), player.getYRot(), player.getXRot());
         }
+        boolean lock(ServerPlayer player) {
+            if (player.isChangingDimension()) return false;
+            if (player.getCamera() != player) player.setCamera(player);
+            if (!equals(capture(player)) && !move(player)) return false;
+            player.setDeltaMovement(Vec3.ZERO);
+            return player.getCamera() == player && !player.isChangingDimension() && equals(capture(player));
+        }
+
         boolean move(ServerPlayer player) {
             player.stopRiding();
             boolean moved = player.teleportTo(level, position.x, position.y, position.z,

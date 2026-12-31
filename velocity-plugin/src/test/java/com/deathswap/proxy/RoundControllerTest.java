@@ -125,6 +125,7 @@ class RoundControllerTest {
         BackendStatus source = readStatus("a");
         source.state = "resetting";
         source.resetRequestId = reset.requestId();
+        source.resetRequestedAt = reset.requestedAt();
         JsonFiles.write(config.statusFile("a"), source);
         controller.tick();
         assertNull(persisted().transfer);
@@ -163,6 +164,7 @@ class RoundControllerTest {
         source.state = "resetting";
         source.updatedAt = now;
         source.resetRequestId = authorized.requestId();
+        source.resetRequestedAt = authorized.requestedAt();
         JsonFiles.write(config.statusFile("a"), source);
         controller.tick();
         assertNull(persisted().transfer);
@@ -256,6 +258,7 @@ class RoundControllerTest {
         BackendStatus source = readStatus("a");
         source.state = "resetting";
         source.resetRequestId = reset.requestId();
+        source.resetRequestedAt = reset.requestedAt();
         JsonFiles.write(config.statusFile("a"), source);
         controller.tick();
         assertNull(persisted().transfer);
@@ -360,6 +363,136 @@ class RoundControllerTest {
         assertFalse(persisted().usedGenerations.contains(consumed));
     }
 
+    @Test void refreshedIdleLobbyAndStandbyStillRotateAfterSeventySeconds() throws Exception {
+        connections.locations.clear();
+        for (int i = 0; i < 70; i++) {
+            now += 1000;
+            writeStatus("a", "waiting", initialRound, initialCommand, List.of());
+            writeStatus("b", "ready", null, null, List.of());
+            controller.tick();
+        }
+        assertEquals("a", controller.route(one).orElseThrow());
+        connections.locations.put(one, "a");
+        connections.locations.put(two, "a");
+        prepareAndConnect();
+        connections.finish(one, true);
+        connections.finish(two, true);
+        endRound();
+        var control = control("b");
+        writeStatus("b", "running", control.roundId(), control.commandId(), control.participants());
+        controller.tick();
+        generationA = UUID.randomUUID().toString();
+        writeStatus("a", "ready", null, null, List.of());
+        controller.tick();
+        assertNull(persisted().transfer);
+        assertEquals("b", controller.route(one).orElseThrow());
+    }
+
+    @Test void partialMoveReservesSlotsAndRouteExpiresWithoutAnotherPoll() throws Exception {
+        prepareAndConnect();
+        connections.finish(one, true);
+        connections.finish(two, false);
+        controller.tick();
+        assertTrue(controller.route(UUID.randomUUID()).isEmpty());
+        assertEquals("b", controller.route(two).orElseThrow());
+        assertFalse(Files.exists(config.resetFile("a")));
+        now += 5001;
+        assertTrue(controller.route(two).isEmpty());
+    }
+
+    @Test void lostStateWaitsForOfflineFormerActive() throws Exception {
+        connections.locations.clear();
+        Files.delete(stateFile);
+        Files.delete(config.statusFile("a"));
+        controller = new RoundController(config, stateFile, connections, () -> now);
+        controller.tick();
+        assertFalse(Files.exists(stateFile));
+        writeStatus("a", "waiting", initialRound, initialCommand, List.of());
+        controller.tick();
+        assertFalse(Files.exists(stateFile));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void departureDuringCountdownSurvivesPromotionAndRestart(boolean beforeAck) throws Exception {
+        prepareAndConnect();
+        connections.finish(one, true);
+        connections.finish(two, true);
+        endRound();
+        controller.tick();
+        var reset = JsonFiles.read(config.resetFile("a"), RoundController.Reset.class);
+        if (beforeAck) connections.locations.remove(two);
+        var source = readStatus("a");
+        source.state = "resetting";
+        source.resetRequestId = reset.requestId();
+        source.resetRequestedAt = reset.requestedAt();
+        JsonFiles.write(config.statusFile("a"), source);
+        controller.tick();
+        assertNull(persisted().transfer);
+        connections.locations.remove(two);
+        controller = new RoundController(config, stateFile, connections, () -> now);
+        controller.tick();
+        assertEquals(List.of(one.toString()), control("b").participants());
+        acknowledgeDestination();
+        controller.tick();
+        var command = control("b");
+        writeStatus("b", "waiting", command.roundId(), command.commandId(), command.participants());
+        controller.tick();
+        assertEquals("b", controller.route(UUID.randomUUID()).orElseThrow());
+    }
+
+    @Test void stalledPollCannotBlockRoutingOrExtendFreshness() throws Exception {
+        endRound();
+        var entered = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<Void>();
+        connections.beforePlayersOn = () -> {
+            entered.complete(null);
+            resume.orTimeout(10, java.util.concurrent.TimeUnit.SECONDS).join();
+        };
+        var blocked = CompletableFuture.runAsync(() -> {
+            try { controller.tick(); }
+            catch (Exception e) { throw new RuntimeException(e); }
+        });
+        try {
+            entered.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("a", CompletableFuture.supplyAsync(() -> controller.route(one).orElseThrow())
+                    .get(2, java.util.concurrent.TimeUnit.SECONDS));
+            now += 5001;
+            assertTrue(controller.route(one).isEmpty());
+        } finally { resume.complete(null); }
+        blocked.get(5, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    @Test void mismatchedResetTimestampCannotRetireSource() throws Exception {
+        prepareAndConnect();
+        connections.finish(one, true);
+        connections.finish(two, true);
+        endRound();
+        controller.tick();
+        var reset = JsonFiles.read(config.resetFile("a"), RoundController.Reset.class);
+        var status = readStatus("a");
+        status.state = "resetting";
+        status.resetRequestId = reset.requestId();
+        status.resetRequestedAt = reset.requestedAt() - 1;
+        JsonFiles.write(config.statusFile("a"), status);
+        assertThrows(java.io.IOException.class, controller::tick);
+        assertNotNull(persisted().transfer);
+    }
+
+    @Test void fileLimitsAndTimestampTypes() throws Exception {
+        var status = readStatus("a");
+        status.onlinePlayers = java.util.stream.IntStream.range(0, 1024).mapToObj(i -> UUID.randomUUID().toString()).toList();
+        status.participants = status.onlinePlayers;
+        status.playerCount = 1024;
+        JsonFiles.write(config.statusFile("a"), status);
+        assertTrue(readStatus("a").valid("a", now, 5));
+        Files.writeString(config.statusFile("a"), " ".repeat(131073));
+        assertThrows(java.io.IOException.class, () -> readStatus("a"));
+        for (String value : List.of("null", "-1", "1.5", "1.0", "9223372036854775808")) {
+            Files.writeString(config.statusFile("a"), "{\"requestedAt\":" + value + "}");
+            assertThrows(java.io.IOException.class, () -> JsonFiles.read(config.statusFile("a"), RoundController.Reset.class));
+        }
+    }
+
     private void prepareAndConnect() throws Exception {
         endRound();
         controller.tick();
@@ -406,9 +539,13 @@ class RoundControllerTest {
         final Map<UUID, Integer> attemptCount = new HashMap<>();
         final Map<UUID, String> targets = new HashMap<>();
         Runnable beforeOnlinePlayers;
+        Runnable beforePlayersOn;
 
         @Override public boolean registered(String backend) { return Set.of("a", "b").contains(backend); }
         @Override public Set<UUID> playersOn(String backend) {
+            Runnable action = beforePlayersOn;
+            beforePlayersOn = null;
+            if (action != null) action.run();
             Set<UUID> players = new HashSet<>();
             locations.forEach((uuid, server) -> { if (backend.equals(server)) players.add(uuid); });
             return players;

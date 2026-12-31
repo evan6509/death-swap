@@ -23,7 +23,7 @@ Fields: `schemaVersion`, `serverId`, `generationId`, `bootId` (UUID for this
 process), `updatedAt` (Unix milliseconds), `state`, `playerCount`,
 `onlinePlayers` (UUID strings), `roundId` (nullable UUID), `participants`
 (UUID strings), `endedRoundId` (nullable UUID), `commandId` (nullable UUID),
-and `resetRequestId` (nullable UUID).
+`resetRequestId` (nullable UUID) and, for a reset, `resetRequestedAt` (Unix milliseconds).
 
 States:
 
@@ -39,7 +39,9 @@ States:
   request only while all players have left.
 - `stopped`: process shutting down; never a transfer destination.
 
-Heartbeat is refreshed at least once per second. The proxy treats status older
+Heartbeat publication uses atomic replacement every 20 ticks without the
+durability flush required for authoritative state transitions. Readers allow
+128 KiB for both UUID lists together. Empty managed worlds keep ticking. The proxy treats status older
 than five seconds, wrong IDs/schema, or future timestamps as unavailable.
 `used.json` persists round/state identity outside the world so restarting a
 used world never makes it `ready` again. Restarting an interrupted active match
@@ -59,6 +61,11 @@ accepted commands in `status.commandId`. Repeated IDs are idempotent.
   prepared to remove players who disconnected during transfer; a different
   round cannot claim a used world.
 
+Roster updates continue through source reset and promotion until the destination
+leaves `prepared`. While expected players are missing, the proxy reserves
+admission for those UUIDs. Once the roster falls below two, the destination
+returns to the waiting lobby and can accept replacement players.
+
 If the destination leaves `prepared` before a roster update arrives, the proxy
 reconciles the same reserved round and generation against the heartbeat's
 acknowledged command and actual roster. Running participants remain in that
@@ -70,6 +77,12 @@ together and join the next round. Late joiners in a running world observe until
 the next round. Disconnects alone do not trigger a fresh seed; a running round
 pauses until its participants reconnect. A first participant death persists
 one `endedRoundId`; later deaths cannot trigger another rotation for that round.
+
+During the prepared countdown and reconnect pauses the backend remembers
+each held participant's dimension, position and facing. Each tick clears
+spectator cameras and corrects movement. Release waits for stable dimension
+transfers, confirmed positions and survival modes. Managed mode changes do
+not eliminate participants. Failed swaps require an operator retry.
 
 ## Transfer and reset
 
@@ -86,12 +99,14 @@ Only after everyone has left the source does the proxy atomically write
 `reset.request.json`: `schemaVersion`, `serverId`, `generationId`, `requestId`
 (UUID), `requestedAt` (Unix milliseconds). The backend must be `ended`, have
 zero players, and match server/generation before entering terminal `resetting`
-and reporting the exact `resetRequestId`.
+and reporting the exact `resetRequestId` and `resetRequestedAt`. The timestamp
+must be a nonnegative integer no later than the current time. Both fields
+are persisted in `used.json` before acknowledgment.
 The proxy persists the request timestamp with its ID and replays the identical
 request on retries and proxy restarts so a durable authorization remains valid.
 
 The supervisor requires a fresh zero-player `resetting` heartbeat with that
-exact request ID and generation, and persists `reset.authorized.json` before
+exact request ID, timestamp and generation, and persists `reset.authorized.json` before
 stopping the JVM. It waits until the process exits before deleting only the
 resettable world directories and any world-local player data. A pending request
 alone never authorizes deletion at container startup. A matching durable

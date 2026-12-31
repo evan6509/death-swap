@@ -34,6 +34,8 @@ class Platform {
         return plugin.getServer().getScheduler().runTaskTimer(plugin, tick, 1, 1)::cancel;
     }
 
+    void persist(Runnable write) { write.run(); }
+
     boolean owns(Player player) { return true; }
 
     void dispatch(Player player, Runnable run, Runnable retired) { run.run(); }

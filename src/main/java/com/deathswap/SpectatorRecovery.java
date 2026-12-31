@@ -31,23 +31,24 @@ final class SpectatorRecovery {
     Set<UUID> pending() { return Set.copyOf(pending); }
     boolean contains(UUID player) { return pending.contains(player); }
 
-    void add(UUID player) throws IOException {
-        if (!pending.add(player)) return;
-        try { save(); }
-        catch (IOException e) { pending.remove(player); throw e; }
+    void add(UUID player) throws IOException { update(Set.of(player), Set.of()); }
+    void remove(UUID player) throws IOException { update(Set.of(), Set.of(player)); }
+
+    void update(Set<UUID> add, Set<UUID> remove) throws IOException {
+        var next = new LinkedHashSet<>(pending);
+        next.removeAll(remove);
+        next.addAll(add);
+        if (next.equals(pending)) return;
+        save(next);
+        pending.clear();
+        pending.addAll(next);
     }
 
-    void remove(UUID player) throws IOException {
-        if (!pending.remove(player)) return;
-        try { save(); }
-        catch (IOException e) { pending.add(player); throw e; }
-    }
-
-    private void save() throws IOException {
+    private void save(Set<UUID> next) throws IOException {
         Files.createDirectories(file.toAbsolutePath().getParent());
         Path temporary = Files.createTempFile(file.toAbsolutePath().getParent(), "deathswap-recovery-", ".tmp");
         try {
-            Files.write(temporary, pending.stream().map(UUID::toString).toList(), StandardCharsets.UTF_8);
+            Files.write(temporary, next.stream().map(UUID::toString).toList(), StandardCharsets.UTF_8);
             try {
                 Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException e) {

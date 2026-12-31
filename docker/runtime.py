@@ -163,7 +163,7 @@ class RuntimeConfig:
             env_integer(env, "START_COUNTDOWN_SECONDS", 5, 0, 60),
             env_integer(env, "VELOCITY_PORT", 25_577, 1, 65_535),
             env.get("JAVA_BIN", "java"),
-            max_players=env_integer(env, "MAX_PLAYERS", 100, 1, 1_024),
+            max_players=env_integer(env, "MAX_PLAYERS", 100, 2, 1_024),
         )
 
 
@@ -244,6 +244,8 @@ class BackendSupervisor:
             and integer(status.get("playerCount")) and status["playerCount"] == 0
             and status.get("onlinePlayers") == []
             and status.get("resetRequestId") == request["requestId"]
+            and integer(status.get("resetRequestedAt"))
+            and status["resetRequestedAt"] == request["requestedAt"]
             and integer(updated_at)
             and 0 <= now_ms - updated_at <= STATUS_STALE_MS
             and request["requestedAt"] <= updated_at
@@ -329,6 +331,7 @@ class BackendSupervisor:
         overrides = {
             "online-mode": "false", "server-port": "25565", "server-ip": "",
             "level-name": "world", "level-seed": str(identity["seed"]),
+            "pause-when-empty-seconds": "0",
             "gamemode": "survival", "hardcore": "false", "force-gamemode": "true",
             "enforce-secure-profile": "false", "enable-rcon": "false",
             "max-players": str(self.config.max_players),

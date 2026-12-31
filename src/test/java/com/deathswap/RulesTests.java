@@ -25,6 +25,9 @@ public final class RulesTests {
         clock.swapped();
         check(clock.secondsRemaining() == 10 && clock.swaps() == 1, "Swap resets the timer");
 
+        clock.requestSwap();
+        check(clock.tick() && clock.tick(), "Forced swap remains due through a transient dimension transfer");
+
         var match = new MatchRules(List.of(a, b, c), 300);
         check(match.eliminate(b), "Elimination succeeds once");
         check(!match.eliminate(b) && match.contains(b), "Eliminated players stay known for respawn handling");
@@ -61,6 +64,14 @@ public final class RulesTests {
             check(!new SpectatorRecovery(file).contains(a), "Restored player removed from disk");
             restarted.remove(b);
             check(new SpectatorRecovery(file).pending().isEmpty(), "Last restoration clears recovery");
+            var group = java.util.Set.of(a, b, c);
+            restarted.update(group, java.util.Set.of());
+            check(new SpectatorRecovery(file).pending().equals(group), "Group recovery is recorded together");
+            Files.delete(file);
+            Files.createDirectory(file);
+            try { restarted.update(java.util.Set.of(), group); throw new AssertionError("Removal must fail"); }
+            catch (IOException expected) { check(restarted.pending().equals(group), "Rejected removal retains whole group"); }
+            finally { Files.delete(file); }
             Files.writeString(file, "invalid UUID");
             try { new SpectatorRecovery(file); throw new AssertionError("Corrupt data must fail"); }
             catch (IOException expected) { checks++; }

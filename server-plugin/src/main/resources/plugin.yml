@@ -7,7 +7,7 @@ description: Swap survival players' positions until one survivor remains.
 commands:
   deathswap:
     description: Show or manage a standalone Death Swap match
-    usage: /deathswap [status|start [players...]|except <name>|interval <seconds>|swap|stop]
+    usage: /deathswap [status|start [players...]|except <name>|interval <seconds>|swap|retry <name>|stop]
 permissions:
   deathswap.admin:
     description: Start, configure, swap or stop a match

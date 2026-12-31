@@ -19,6 +19,7 @@ final class BackendStatus {
     String endedRoundId;
     String commandId;
     String resetRequestId;
+    Long resetRequestedAt;
 
     boolean valid(String expectedId, long now, int staleSeconds) {
         if (schemaVersion != 1 || !expectedId.equals(serverId) || !uuid(generationId) || !uuid(bootId)
@@ -33,6 +34,7 @@ final class BackendStatus {
     }
 
     private static boolean uniqueUuids(List<String> values) {
+        if (values.size() > 1024) return false;
         Set<String> unique = new HashSet<>();
         for (String value : values) if (!uuid(value) || !unique.add(value)) return false;
         return true;

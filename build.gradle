@@ -52,6 +52,8 @@ sourceSets {
         runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
     }
 }
+// Each server GameTest launch gets a new world, even without a clean build.
+def gameTestFixture = layout.buildDirectory.dir("gametest/${UUID.randomUUID()}").get().asFile
 loom {
     mods {
         deathswap { sourceSet sourceSets.main }
@@ -64,7 +66,7 @@ loom {
             source sourceSets.gametest
             vmArg '-Dfabric-api.gametest'
             vmArg "-Dfabric-api.gametest.report-file=${layout.buildDirectory.get()}/gametest-results.xml"
-            runDir "${layout.buildDirectory.get()}/gametest"
+            runDir gameTestFixture.absolutePath
         }
     }
 }
@@ -79,6 +81,7 @@ if (project.hasProperty('linkedCompanion')) {
     def peers = (project.findProperty('linkedPeers') ?: '').tokenize(File.pathSeparator).collect { file(it) }
     peers.each { if (!it.isFile()) throw new GradleException("Missing modifier: $it") }
     def fixture = layout.buildDirectory.dir("linked-tests/${UUID.randomUUID()}").get().asFile
+    gameTestFixture = fixture
     sourceSets.gametest.java.srcDir('src/linkedTest/java')
     sourceSets.gametest.resources.setSrcDirs(['src/linkedTest/resources'])
     dependencies { gametestCompileOnly files(companion) }
@@ -90,6 +93,8 @@ if (project.hasProperty('linkedCompanion')) {
         doFirst {
             def config = new File(fixture, 'config/linkedhardcore')
             config.mkdirs()
+            new File(config, 'config.json').text = groovy.json.JsonOutput.toJson([
+                    serverId: 'deathswap-test', ackTimeoutSeconds: 10, transferCountdownSeconds: 5, sidebar: true])
             def modifier = scenario == 'inactive' ? 'none' : 'deathswap'
             new File(config, 'modifier.json').text = groovy.json.JsonOutput.toJson([modifier: modifier])
             if (scenario == 'inactive') {
@@ -102,6 +107,19 @@ if (project.hasProperty('linkedCompanion')) {
                 from companion, peers
                 into new File(fixture, 'mods')
             }
+        }
+    }
+}
+
+tasks.named('runGametest') {
+    def expected = gameTestFixture
+    doFirst {
+        if (new File(expected, 'world').exists()) throw new GradleException("Refusing reused GameTest world at $expected")
+        logger.lifecycle("Fresh GameTest directory: $expected")
+    }
+    doLast {
+        if (!new File(expected, 'logs/latest.log').isFile()) {
+            throw new GradleException("GameTest did not use the expected Loom run directory at $expected")
         }
     }
 }

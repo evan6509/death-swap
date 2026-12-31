@@ -15,6 +15,8 @@ final class RegionPlatform extends Platform {
                 .runAtFixedRate(plugin, task -> tick.run(), 1, 1)::cancel;
     }
 
+    @Override void persist(Runnable write) { Thread.startVirtualThread(write); }
+
     @Override boolean owns(Player player) {
         return plugin.getServer().isOwnedByCurrentRegion(player);
     }

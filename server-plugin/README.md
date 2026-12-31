@@ -18,7 +18,9 @@ server's `plugins/` directory and start the server. Install one copy. No Fabric
 or proxy dependencies are required. The plugin has its own Gradle settings and
 uses the repository wrapper and the shared Java match rules and spectator
 journal. The root Fabric build, Docker deployment, Velocity plugin, Linked
-Hardcore integration and publication workflow remain separate. This plugin
+Hardcore integration all run separately. Combined releases include
+`death-swap-server.jar` with the selected release version in `plugin.yml`.
+Set `DEATHSWAP_VERSION` to override the default local version. This plugin
 does not manage proxy transfers, fresh worlds or linked lives.
 
 ## Play
@@ -34,6 +36,7 @@ Everyone can check status. The remaining commands require `deathswap.admin`
 | `/deathswap except Alex` | Start with all eligible players except Alex for this round. |
 | `/deathswap interval 300` | Set 10–86400 seconds between swaps while idle. The default resets to 300 on restart. |
 | `/deathswap swap` | Force a swap and reset the timer on success. |
+| `/deathswap retry Alex` | Retry a rejected position return for an online player after movement settles. |
 | `/deathswap stop` | Cancel the match and restore spectators. |
 
 Start also recognizes `@s`, `@a` and the leading selector
@@ -56,6 +59,9 @@ for match state, entity tasks for player reads and writes, and a destination
 region task to check ownership and chunk availability. All snapshots and
 checks finish before any asynchronous teleports start. Movement resets follow
 the player to the new owner. No scheduler blocks on a teleport future.
+A death after an accepted teleport counts as an elimination even if the next
+owner task has yet to run. Dead players skip movement cleanup. Invalid
+snapshots retry every five ticks within the same 600-tick deadline.
 
 A failed swap stops play and attempts to return participants to their own
 snapshots. This is best effort. Other plugins can cancel teleports, and
@@ -63,12 +69,16 @@ players can move, take damage or die between regional ticks. The server
 cannot make several teleports atomic. After 600 ticks, settled moves can
 roll back while slow ones await completion. A disconnect releases that
 session. Pending returns retry on rejoin or respawn, and unresolved players
-cannot start another match. Position recovery is in memory only. Stop the
+cannot start another match. Status shows pending and in-flight counts. The
+plugin reserves room for all selected players before starting, with a limit
+of 4,096 outstanding returns. An unresolved move must settle or the session
+must end before another return is attempted. Position recovery is in memory only. Stop the
 match and let any swaps finish before shutting down.
 
 Keep `plugins/DeathSwap/spectators.txt` with the server. The plugin records
 UUIDs before changing mode and saves restored player data before removing
-records. Offline or dead players recover on join or respawn. A cancelled
+records. Regional servers batch writes on a single background queue and
+recheck the session and desired mode on the owner thread. Offline or dead players recover on join or respawn. A cancelled
 mode restoration retries every 100 ticks. During disable, players outside the
 current region's ownership recover on the next join. Matches do not resume
 after a restart.

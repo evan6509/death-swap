@@ -78,7 +78,7 @@ def commit_notes(previous, commit, repository):
 
 
 def write_changelog(path, version, assets, metadata, notes, repository, commit, commits):
-    jar, plugin, deployment, mod263 = assets
+    jar, plugin, deployment, mod263 = assets[:4]
     depends = metadata["depends"]
     requirements = ", ".join(f"{name} `{depends[key]}`" for key, name in (
         ("minecraft", "Minecraft"), ("fabricloader", "Fabric Loader"),
@@ -98,7 +98,8 @@ def write_changelog(path, version, assets, metadata, notes, repository, commit, 
         f"The standalone Velocity plugin is `{plugin.name}` for the proxy's `plugins` folder. "
         f"It requires Java 25 and the matching Fabric mod plus Docker rotation controller. "
         f"Use the bundled Docker setup for the complete network.\n\n"
-        f"Source: [{commit[:7]}](https://github.com/{repository}/commit/{commit}).\n",
+        + (f"Standalone server port: `{assets[4].name}` goes in `plugins/`. See server-plugin/README.md for limitations.\n\n" if len(assets) > 4 else "")
+        + f"Source: [{commit[:7]}](https://github.com/{repository}/commit/{commit}).\n",
         encoding="utf-8")
 
 
@@ -193,7 +194,7 @@ def main():
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             summary.write(f"Published [{tag}]({url}) with the Fabric mod, Velocity plugin, "
-                          "Docker source bundle, changelog, and checksums.\n")
+                          "Docker source bundle, server plugin, changelog, and checksums.\n")
 
 
 if __name__ == "__main__":

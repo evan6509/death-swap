@@ -89,8 +89,10 @@ final class LinkedRound {
     }
 
     boolean protect(ServerPlayer player) {
-        if (closed && player.isAlive() && !player.isSpectator()) player.setGameMode(GameType.SPECTATOR);
-        return closed;
+        // Let the companion respawn dead arrivals. AFTER_RESPAWN protects the replacement.
+        if (!closed || !player.isAlive()) return false;
+        if (!player.isSpectator()) player.setGameMode(GameType.SPECTATOR);
+        return true;
     }
 
     private List<ServerPlayer> eligible() {

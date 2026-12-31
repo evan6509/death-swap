@@ -248,6 +248,30 @@ class FoliaTest {
         assertTrue(game.status().startsWith("No match"));
     }
 
+    @Test void trapDeathBeforeCleanupPreservesAcceptedCycle() throws Exception {
+        game.command(new String[]{"stop"}, null, message -> fail(message));
+        var c = new User(UUID.randomUUID(), "C", 66, west);
+        game.command(new String[]{"start"}, null, message -> fail(message));
+        a.tick(); b.tick(); c.tick(); global.tick();
+        game.command(new String[]{"swap"}, null, message -> fail(message));
+        global.tick();
+        a.tick(); b.tick(); c.tick(); global.tick();
+        west.submit(() -> {}).get();
+        east.submit(() -> {}).get();
+        global.tick();
+        a.tick(); b.tick(); c.tick();
+        a.move.complete(true);
+        b.move.complete(true);
+        c.move.complete(true);
+        when(c.player.isDead()).thenReturn(true);
+        game.eliminate(c.id, "died");
+        global.tick();
+        a.tick(); b.tick(); c.tick();
+        verify(c.player, never()).setVelocity(any());
+        assertTrue(game.status().contains("2 players remain"));
+        assertTrue(game.status().contains("Swaps: 1"));
+    }
+
     @Test void quitBeforeSnapshotsReselectsRemainingPair() throws Exception {
         game.command(new String[]{"stop"}, null, message -> fail(message));
         var c = new User(UUID.randomUUID(), "C", 66, west);

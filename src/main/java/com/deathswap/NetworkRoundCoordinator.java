@@ -31,6 +31,11 @@ final class NetworkRoundCoordinator {
     private int swapIntervalSeconds;
     private int countdownTicks = -1;
     private int ticks;
+    private Long resetRequestedAt;
+    private final java.util.Map<UUID, PlayerSwapper.Location> held = new java.util.HashMap<>();
+    private java.nio.file.attribute.BasicFileAttributes lastControl;
+    private int nextWarning;
+
     private volatile boolean failed;
 
     NetworkRoundCoordinator(MinecraftServer server, DeathSwapGame game, NetworkConfig config) throws IOException {
@@ -59,6 +64,17 @@ final class NetworkRoundCoordinator {
                 endedRoundId = optionalUuid(saved, "endedRoundId");
                 commandId = optionalUuid(saved, "commandId");
                 resetRequestId = optionalUuid(saved, "resetRequestId");
+                if (state.equals("resetting")) {
+                    // Upgrade an existing terminal transaction only from its exact request.
+                    if (saved.has("resetRequestedAt")) resetRequestedAt = NetworkFiles.timestamp(saved, "resetRequestedAt");
+                    else {
+                        var request = NetworkFiles.read(config.directory().resolve("reset.request.json"));
+                        requireIdentity(request);
+                        if (!NetworkFiles.uuid(request, "requestId").equals(resetRequestId))
+                            throw new IOException("Reset receipt does not match persisted request");
+                        resetRequestedAt = NetworkFiles.timestamp(request, "requestedAt");
+                    }
+                }
                 participants.addAll(NetworkFiles.roster(saved));
                 swapIntervalSeconds = NetworkFiles.integer(saved, "swapIntervalSeconds");
                 if (roundId == null || swapIntervalSeconds < 10 || swapIntervalSeconds > 86400
@@ -69,7 +85,7 @@ final class NetworkRoundCoordinator {
                     state = "ended";
                     endedRoundId = roundId;
                     persistUsed();
-                }
+                } else if (state.equals("resetting") && !saved.has("resetRequestedAt")) persistUsed();
             } catch (IllegalArgumentException | ArithmeticException e) {
                 throw new IOException("Invalid persisted network round: " + usedFile, e);
             }
@@ -101,20 +117,67 @@ final class NetworkRoundCoordinator {
             return;
         }
         try { readControl(); }
-        catch (IOException e) { fail(e); }
+        catch (IOException e) { fail(e); return; }
+        if (!player.isAlive()) return;
         if (state.equals("waiting")) {
-            game.restore(player);
-            if (player.isAlive()) player.setGameMode(GameType.SURVIVAL);
+            release(List.of(player));
+        } else if (state.equals("prepared") || state.equals("running") && game.paused()) {
+            hold(List.of(player));
         } else if (!state.equals("running") || !participants.contains(player.getUUID())) {
-            if (player.isAlive()) game.spectate(player);
-        } else {
-            game.restore(player);
+            game.spectate(player);
         }
     }
 
     void disconnected(ServerPlayer player) {
-        // No packets or file writes from Fabric's DISCONNECT callback.
-        if (state.equals("running") && participants.contains(player.getUUID())) game.setPaused(true);
+        // Snapshot without packets or file writes during DISCONNECT.
+        if (state.equals("running") && participants.contains(player.getUUID())) {
+            game.setPaused(true);
+            remember(player);
+            online.get().forEach(this::remember);
+        }
+    }
+
+    private void remember(ServerPlayer player) {
+        if ((state.equals("prepared") || participants.contains(player.getUUID())) && player.isAlive())
+            held.computeIfAbsent(player.getUUID(), ignored -> PlayerSwapper.Location.capture(player));
+    }
+
+    private boolean pin(List<ServerPlayer> players) {
+        boolean ready = true;
+        for (var player : players) {
+            var origin = held.get(player.getUUID());
+            if (origin == null) continue;
+            if (!player.connection.isAcceptingMessages()) {
+                ready = false;
+                continue;
+            }
+            try {
+                if (origin.lock(player)) continue;
+            } catch (RuntimeException e) { warn(e); }
+            ready = false;
+            if (!player.isChangingDimension()) {
+                player.connection.disconnect(Component.literal("Cannot restore your Death Swap position. Reconnect to retry."));
+            }
+        }
+        return ready;
+    }
+
+    private boolean hold(List<ServerPlayer> players) {
+        players.forEach(this::remember);
+        boolean enforced = game.spectate(players);
+        return pin(players) && enforced;
+    }
+
+    private boolean release(List<ServerPlayer> players) {
+        if (players.stream().anyMatch(ServerPlayer::isChangingDimension) || !pin(players)
+                || !game.releasePlayers(players)) return false;
+        for (var player : players) {
+            if (player.gameMode() != GameType.SURVIVAL) player.setGameMode(GameType.SURVIVAL);
+        }
+        if (players.stream().anyMatch(p -> p.isChangingDimension() || !p.isAlive()
+                || p.gameMode() != GameType.SURVIVAL)) return false;
+        players.forEach(player -> held.remove(player.getUUID()));
+        return true;
     }
 
     void tick() {
@@ -151,10 +214,7 @@ final class NetworkRoundCoordinator {
     private void tickLobby() throws IOException {
         game.setPaused(true);
         var players = livingPlayers();
-        for (var player : players) {
-            game.restore(player);
-            player.setGameMode(GameType.SURVIVAL);
-        }
+        if (!release(players)) return;
         if (players.size() < 2) {
             countdownTicks = -1;
             game.setManagedStatus("Waiting for at least two players to start a fresh Death Swap round.");
@@ -169,7 +229,8 @@ final class NetworkRoundCoordinator {
 
     private void tickPrepared() throws IOException {
         game.setPaused(true);
-        var players = holdPlayers();
+        var players = livingPlayers();
+        if (!hold(players)) return;
         Set<UUID> arrived = new LinkedHashSet<>();
         players.forEach(p -> arrived.add(p.getUUID()));
         if (!arrived.containsAll(participants)) {
@@ -185,11 +246,8 @@ final class NetworkRoundCoordinator {
         }
         if (countdownFinished()) {
             var roster = players.stream().filter(p -> participants.contains(p.getUUID())).toList();
-            for (var player : roster) {
-                game.restore(player);
-                player.setGameMode(GameType.SURVIVAL);
-            }
-            start(roster);
+            if (release(roster)) start(roster);
+            else hold(players);
         }
     }
 
@@ -207,38 +265,28 @@ final class NetworkRoundCoordinator {
     private void start(List<ServerPlayer> players) throws IOException {
         game.setInterval(swapIntervalSeconds);
         game.start(players);
+        held.clear();
         state = "running";
         game.setManagedStatus(null);
         persistUsed();
         writeStatus();
     }
 
-    private void tickRunning() throws IOException {
-        if (!game.running()) {
-            state = "ended";
-            endedRoundId = roundId;
+    private void tickRunning() {
+        var players = online.get().stream().filter(ServerPlayer::isAlive).toList();
+        var roster = players.stream().filter(p -> participants.contains(p.getUUID())).toList();
+        boolean needsRecovery = game.paused() || roster.stream().anyMatch(p -> p.gameMode() != GameType.SURVIVAL);
+        if (!game.running() || game.swapFailed() || roster.size() != participants.size()
+                || needsRecovery && !release(roster)) {
             game.setPaused(true);
-            persistUsed();
-            writeStatus();
+            hold(players);
+            game.setManagedStatus(game.swapFailed() ? "Swap failed. Repair the cause and use /deathswap retry."
+                    : "Round paused while participants reconnect or recover.");
             return;
         }
-        var players = online.get();
-        Set<UUID> present = new LinkedHashSet<>();
-        players.forEach(p -> present.add(p.getUUID()));
-        if (!present.containsAll(participants)) {
-            game.setPaused(true);
-            for (var player : players) if (player.isAlive()) game.spectate(player);
-            game.setManagedStatus("Round paused; waiting for its disconnected players to reconnect.");
-        } else {
-            if (game.paused()) {
-                for (var player : players) if (participants.contains(player.getUUID())) game.restore(player);
-            }
-            for (var player : players) {
-                if (!participants.contains(player.getUUID()) && player.isAlive()) game.spectate(player);
-            }
-            game.setPaused(false);
-            game.setManagedStatus(null);
-        }
+        game.spectate(players.stream().filter(p -> !participants.contains(p.getUUID())).toList());
+        game.setPaused(false);
+        game.setManagedStatus(null);
     }
 
     private List<ServerPlayer> livingPlayers() {
@@ -247,7 +295,7 @@ final class NetworkRoundCoordinator {
 
     private List<ServerPlayer> holdPlayers() {
         var players = livingPlayers();
-        for (var player : players) game.spectate(player);
+        game.spectate(players);
         return players;
     }
 
@@ -257,10 +305,19 @@ final class NetworkRoundCoordinator {
     }
 
     private void readControl() throws IOException {
+        if (!state.equals("ready") && !state.equals("prepared")) return;
         var file = config.directory().resolve("control.json");
-        if (!Files.exists(file)) return;
+        JsonObject control;
         try {
-            var control = NetworkFiles.read(file);
+            var attrs = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class);
+            if (lastControl != null && attrs.fileKey() != null && attrs.fileKey().equals(lastControl.fileKey())
+                    && attrs.size() == lastControl.size() && attrs.lastModifiedTime().equals(lastControl.lastModifiedTime())
+                    && ticks % 100 != 0) return;
+            control = NetworkFiles.read(file);
+            lastControl = attrs;
+        } catch (java.nio.file.NoSuchFileException missing) { lastControl = null; return; }
+        catch (IOException e) { warn(e); return; }
+        try {
             requireIdentity(control);
             UUID id = NetworkFiles.uuid(control, "commandId");
             if (id.equals(commandId)) return;
@@ -289,24 +346,31 @@ final class NetworkRoundCoordinator {
             writeStatus();
         } catch (IllegalArgumentException | ArithmeticException e) {
             // Stale generations are expected after reset; leave the current world alone.
-            DeathSwapMod.LOGGER.debug("Ignoring invalid or stale Death Swap control: {}", e.getMessage());
+            warn(e);
         }
     }
 
     private void readReset() throws IOException {
         var file = config.directory().resolve("reset.request.json");
-        if (!Files.exists(file) || !state.equals("ended") || !online.get().isEmpty()) return;
+        if (!state.equals("ended") || !online.get().isEmpty()) return;
         try {
             var request = NetworkFiles.read(file);
             requireIdentity(request);
+            long time = NetworkFiles.timestamp(request, "requestedAt");
             resetRequestId = NetworkFiles.uuid(request, "requestId");
-            state = "resetting";
-            game.setPaused(true);
-            persistUsed();
-            writeStatus();
-        } catch (IllegalArgumentException | ArithmeticException e) {
-            DeathSwapMod.LOGGER.debug("Ignoring invalid or stale Death Swap reset: {}", e.getMessage());
-        }
+            resetRequestedAt = time;
+        } catch (java.nio.file.NoSuchFileException missing) { return; }
+        catch (IOException | IllegalArgumentException | ArithmeticException e) { warn(e); return; }
+        state = "resetting";
+        game.setPaused(true);
+        persistUsed();
+        writeStatus();
+    }
+
+    private void warn(Exception error) {
+        if (ticks < nextWarning) return;
+        nextWarning = ticks + 100;
+        DeathSwapMod.LOGGER.warn("Death Swap coordination input or position unavailable: {}", error.getMessage());
     }
 
     private void requireIdentity(JsonObject value) {
@@ -332,6 +396,7 @@ final class NetworkRoundCoordinator {
         value.add("endedRoundId", NetworkFiles.JSON.toJsonTree(endedRoundId));
         value.add("commandId", NetworkFiles.JSON.toJsonTree(commandId));
         value.add("resetRequestId", NetworkFiles.JSON.toJsonTree(resetRequestId));
+        if (resetRequestedAt != null) value.addProperty("resetRequestedAt", resetRequestedAt);
         value.add("participants", NetworkFiles.JSON.toJsonTree(participants));
         value.addProperty("swapIntervalSeconds", swapIntervalSeconds);
         return value;
@@ -346,7 +411,7 @@ final class NetworkRoundCoordinator {
         var players = online.get();
         value.addProperty("playerCount", players.size());
         value.add("onlinePlayers", NetworkFiles.JSON.toJsonTree(players.stream().map(ServerPlayer::getUUID).toList()));
-        NetworkFiles.write(config.directory().resolve("status.json"), value);
+        NetworkFiles.write(config.directory().resolve("status.json"), value, false);
     }
 
     void close() {

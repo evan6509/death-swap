@@ -58,6 +58,10 @@ def create_archive(root, destination, version):
         candidates.extend((root / directory).rglob("*"))
     sources = {path.relative_to(root).as_posix(): path for path in candidates
                if path.is_file() and allowed_source(path.relative_to(root).as_posix())}
+    # Some checkouts omit the root example. Never copy a private .env file.
+    fallback = root / "docker/release.env.example"
+    if ".env.example" not in sources and fallback.is_file():
+        sources[".env.example"] = fallback
     if missing := REQUIRED_FILES - sources.keys():
         raise ValueError(f"Missing Docker deployment sources: {sorted(missing)}")
     with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:

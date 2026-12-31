@@ -90,7 +90,7 @@ public final class DeathSwapProxyPlugin {
     @Subscribe(order = PostOrder.LAST)
     public void initialServer(PlayerChooseInitialServerEvent event) {
         RoundController current = controller;
-        var destination = current == null ? java.util.Optional.<String>empty() : current.route();
+        var destination = current == null ? java.util.Optional.<String>empty() : current.route(event.getPlayer().getUniqueId());
         event.setInitialServer(destination.flatMap(proxy::getServer).orElse(null));
         if (destination.isEmpty()) {
             event.getPlayer().disconnect(Component.text("Death Swap is preparing a fresh world. Please reconnect shortly."));
@@ -100,7 +100,7 @@ public final class DeathSwapProxyPlugin {
     @Subscribe(order = PostOrder.LAST)
     public void preConnect(ServerPreConnectEvent event) {
         RoundController current = controller;
-        var destination = current == null ? java.util.Optional.<String>empty() : current.route();
+        var destination = current == null ? java.util.Optional.<String>empty() : current.route(event.getPlayer().getUniqueId());
         var server = destination.flatMap(proxy::getServer);
         event.setResult(server.map(ServerPreConnectEvent.ServerResult::allowed)
             .orElseGet(ServerPreConnectEvent.ServerResult::denied));

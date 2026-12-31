@@ -16,7 +16,7 @@ import java.util.function.BooleanSupplier;
 
 /** Global tick polls barriers. No region thread waits for another region. */
 final class Swap {
-    enum Result { WAIT, RETRY, FAILED, COMPLETE }
+    enum Result { WAIT, FAILED, COMPLETE }
 
     private final Platform platform;
     private final Map<UUID, Player> players;
@@ -26,12 +26,17 @@ final class Swap {
     private final Map<UUID, CompletableFuture<Boolean>> moves = new HashMap<>();
     private final Set<UUID> attempted = new HashSet<>();
     private int ticks;
+    private int retryAt;
     private volatile boolean aborted;
 
     Swap(Platform platform, Map<UUID, Player> players, Map<UUID, UUID> destinations) {
         this.platform = platform;
         this.players = players;
         this.destinations = destinations;
+        snapshot();
+    }
+
+    private void snapshot() {
         players.forEach((id, player) -> snapshots.put(id, platform.onPlayer(player, () -> {
             if (aborted || player.isDead() || player.getGameMode() != GameMode.SURVIVAL) {
                 throw new IllegalStateException("Participant no longer eligible");
@@ -46,6 +51,13 @@ final class Swap {
     synchronized boolean abort() {
         aborted = true;
         return attempted.isEmpty();
+    }
+
+    // Once movement begins the teleport results decide the cycle. A trap may
+    // kill an arrival before the next clock poll or its owner cleanup task.
+    synchronized boolean eliminated(UUID id) {
+        if (attempted.contains(id)) return false;
+        return abort();
     }
 
     private synchronized boolean begin(UUID id) {
@@ -66,11 +78,19 @@ final class Swap {
             platform.plugin.getLogger().warning("Swap timed out. Pending moves will roll back when they settle.");
             return Result.FAILED;
         }
+        if (retryAt != 0) {
+            if (ticks < retryAt) return Result.WAIT;
+            retryAt = 0;
+            snapshot();
+        }
         if (moves.isEmpty()) {
             if (aborted) return Result.FAILED;
             if (snapshots.values().stream().anyMatch(f -> !f.isDone())) return Result.WAIT;
             if (snapshots.values().stream().anyMatch(CompletableFuture::isCompletedExceptionally)) return Result.FAILED;
-            if (snapshots.values().stream().anyMatch(f -> f.resultNow() == null)) return Result.RETRY;
+            if (snapshots.values().stream().anyMatch(f -> f.resultNow() == null)) {
+                retryAt = ticks + 5;
+                return Result.WAIT;
+            }
             if (checks.isEmpty()) {
                 snapshots.forEach((id, at) -> checks.put(id, platform.destination(at.resultNow())));
             }
@@ -112,15 +132,16 @@ final class Swap {
             if (player.isInsideVehicle() && !player.leaveVehicle()) return CompletableFuture.completedFuture(false);
             if (!player.getPassengers().isEmpty() && !player.eject()) return CompletableFuture.completedFuture(false);
             return platform.teleport(player, to.clone());
-        }).thenCompose(result -> result).thenCompose(moved -> {
-            if (!Boolean.TRUE.equals(moved)) return CompletableFuture.completedFuture(false);
+        }).thenCompose(result -> result).thenApply(moved -> {
+            if (!Boolean.TRUE.equals(moved)) return false;
             // A teleport may complete on a different thread or after a region transfer.
-            return platform.onPlayer(player, () -> {
-                if (player.isDead()) return false;
+            platform.onPlayer(player, () -> {
+                if (player.isDead() || !player.isValid()) return false;
                 player.setVelocity(new Vector());
                 player.setFallDistance(0);
                 return true;
             });
+            return true;
         });
     }
 }

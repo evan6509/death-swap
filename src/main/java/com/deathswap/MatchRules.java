@@ -46,6 +46,8 @@ final class MatchRules {
         return remainingTicks == 0;
     }
 
+    void requestSwap() { remainingTicks = 0; }
+
     void swapped() {
         swaps++;
         remainingTicks = intervalTicks;

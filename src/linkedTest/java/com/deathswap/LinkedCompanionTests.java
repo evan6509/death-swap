@@ -69,6 +69,13 @@ public final class LinkedCompanionTests {
         c.setGameMode(GameType.SURVIVAL);
         round.tick();
         helper.assertTrue(c.isSpectator(), "Protection persists through countdown");
+        // A disconnected victim can return with zero health during the transfer.
+        var connection = b.connection;
+        b.setHealth(0);
+        countdown.respawnOnJoin(b);
+        helper.assertTrue(connection.player != b && connection.player.isAlive() && connection.player.isSpectator(),
+                "Linked Hardcore must respawn a dead arrival before spectator protection");
+        server.getPlayerList().remove(connection.player);
         helper.succeed();
     }
 }

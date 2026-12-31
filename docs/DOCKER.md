@@ -17,6 +17,10 @@ seed; only an authorized round reset changes it.
 The standalone mod also has a 26.3 build. This deployment bundle and its
 forwarding dependencies remain pinned to 26.2; see [COMPATIBILITY.md](COMPATIBILITY.md).
 
+Supervised backends set `pause-when-empty-seconds=0` on every boot, including
+upgrades. Empty lobbies and standby worlds must continue ticking to publish
+their heartbeat. Keep the value at zero for network coordination.
+
 ## Start
 
 Install Docker Engine with the Compose v2 plugin (or Docker Desktop) and Python 3
@@ -32,7 +36,7 @@ matching `DEATHSWAP_VERSION`; keep that value when copying to `.env` so the mod,
 proxy, and Docker image use the same release version.
 
 ```sh
-cp .env.example .env
+if [ -f .env.example ]; then cp .env.example .env; else cp docker/release.env.example .env; fi
 python3 -c 'import secrets; print(secrets.token_hex(32))'
 ```
 
@@ -63,7 +67,7 @@ checked-in default pair.
 | `SERVER_COUNT` | `2` | 2–64 Fabric backends; more add ready capacity |
 | `PROXY_MEMORY` | `512M` | Proxy Java heap |
 | `BACKEND_MEMORY` | `3G` | Java heap per backend |
-| `MAX_PLAYERS` | `100` | 1–1024 players; same backend admission and proxy display limit |
+| `MAX_PLAYERS` | `100` | 2–1024 players; same backend admission and proxy display limit |
 | `SWAP_INTERVAL_SECONDS` | `300` | Location swap interval, 10–86400 seconds |
 | `START_COUNTDOWN_SECONDS` | `5` | Initial and transferred-round countdown, 0–60 seconds |
 | `VELOCITY_PORT` | `25577` | Published host port |
@@ -122,6 +126,20 @@ retains the source until everyone has moved. Inspect both proxy and backend
 logs if progress stops. Startup errors identify missing EULA acceptance,
 invalid secrets/settings, or reset metadata that needs operator review.
 
+### Recovery
+
+A new proxy with no state file waits for every configured backend to report
+a fresh, empty `ready` generation. If a used backend exists, stop the stack
+and restore a consistent backup including the proxy state and corresponding
+backend generation files. Preserve the volume for diagnosis if no consistent
+backup is available. A separate empty deployment can start independently.
+
+A failed swap pauses the current round. Check the backend log and any
+teleport restrictions, then use the operator command `/deathswap retry` to
+retry when all participants have returned. A spectator recovery write
+failure disconnects affected players. Repair world storage before rejoining.
+Upgrade the proxy, backends and supervisor together, between resets.
+
 ## Verification
 
 ```sh
@@ -142,5 +160,6 @@ backend gameplay, and the proxy tests validate
 its coordination rules. These are distinct from building/running containers
 and joining them with real clients. On a Docker host, also check rendered
 services with `./docker/compose.py config --services`, start the deployment,
+leave the lobby and standby empty for over 65 seconds, confirm both heartbeats remain fresh,
 join with two clients, die once, and confirm the group reaches a different seed
 before the old backend returns ready.
