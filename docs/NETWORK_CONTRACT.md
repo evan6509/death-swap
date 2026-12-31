@@ -39,10 +39,15 @@ States:
   request only while all players have left.
 - `stopped`: process shutting down; never a transfer destination.
 
-Heartbeat is refreshed at least once per second. The proxy treats status older
+Managed servers set `pause-when-empty-seconds=0` so empty worlds continue
+publishing status. The backend replaces the heartbeat atomically every 20 ticks
+and forces writes on state transitions. The proxy treats status older
 than five seconds, wrong IDs/schema, or future timestamps as unavailable.
 `used.json` persists round/state identity outside the world so restarting a
-used world never makes it `ready` again. Restarting an interrupted active match
+used world never makes it `ready` again. During preparation it also records
+each reserved player's arrival position and motion before granting spectator
+movement. This private checkpoint survives a restart while players are waiting.
+Restarting an interrupted active match
 ends that round rather than falsely presenting its old world as fresh.
 
 ## Proxy commands: control.json
@@ -51,19 +56,35 @@ Fields: `schemaVersion`, `serverId`, `generationId`, `commandId` (UUID),
 `action`, `roundId` (UUID), `participants` (UUID strings), and
 `swapIntervalSeconds`. The backend ignores wrong generations and acknowledges
 accepted commands in `status.commandId`. Repeated IDs are idempotent.
+Ready and prepared backends check for commands every five ticks and on arrival.
+Only a vacated, ended backend checks for reset requests, every five ticks.
 
 - `activate`: claim an untouched world as the initial lobby. It becomes
   `waiting`; arrivals enter survival and a match starts after the countdown.
 - `prepare`: reserve an untouched generation for `roundId` and a roster before
   anyone transfers. It becomes `prepared`. The same round can be updated while
-  prepared to remove players who disconnected during transfer; a different
-  round cannot claim a used world.
+  prepared to remove players who disconnected during transfer or countdown.
+  A different round cannot claim a used world.
+
+After transfer, the proxy persists a pending roster command separately from
+the source reset. It can replay this command across a proxy restart and keeps
+routing under the last acknowledged command until the backend responds.
+
+If the destination leaves `prepared` before a roster update arrives, the proxy
+reconciles the same reserved round and generation against the heartbeat's
+acknowledged command and actual roster. Running participants remain in that
+round and can reconnect to resume it; a late update cannot strand the transfer.
 
 The proxy waits for destination acknowledgment before creating connection
 requests. All connected players on the source (including observers) move
 together and join the next round. Late joiners in a running world observe until
 the next round. Disconnects alone do not trigger a fresh seed; a running round
-pauses until its participants reconnect. A first participant death persists
+pauses until its active participants reconnect. Before play resumes, held
+participants return to their original dimension, position, facing, velocity
+and fall distance. The coordinator waits for outstanding dimension changes.
+If the backend cannot safely record or apply spectator mode, it pauses play
+and disconnects players who would otherwise be able to interfere.
+A first participant death persists
 one `endedRoundId`; later deaths cannot trigger another rotation for that round.
 
 ## Transfer and reset
@@ -82,6 +103,8 @@ Only after everyone has left the source does the proxy atomically write
 (UUID), `requestedAt` (Unix milliseconds). The backend must be `ended`, have
 zero players, and match server/generation before entering terminal `resetting`
 and reporting the exact `resetRequestId`.
+The proxy persists the request timestamp with its ID and replays the identical
+request on retries and proxy restarts so a durable authorization remains valid.
 
 The supervisor requires a fresh zero-player `resetting` heartbeat with that
 exact request ID and generation, and persists `reset.authorized.json` before

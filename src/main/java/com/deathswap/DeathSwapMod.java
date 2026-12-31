@@ -49,11 +49,15 @@ public final class DeathSwapMod implements ModInitializer {
                 else if (game != null) game.eliminate(player, "died");
             }
         });
-        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+        // LEAVE runs in PlayerList.remove on the server thread. DISCONNECT can
+        // run earlier on Netty, racing reconciliation and same-UUID rejoins.
+        ServerPlayerEvents.LEAVE.register(player -> {
+            var server = player.level().getServer();
+            if (server.getPlayerList().getPlayer(player.getUUID()) != player) return;
             var game = GAMES.get(server);
             var network = NETWORKS.get(server);
-            if (network != null) network.disconnected(handler.player);
-            else if (game != null) game.disconnected(handler.player);
+            if (network != null) network.disconnected(player);
+            else if (game != null) game.disconnected(player);
         });
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             var game = GAMES.get(server);

@@ -14,6 +14,10 @@ alone pauses the active match rather than generating another seed. Late joiners
 observe until the next round. Ordinary server restarts preserve each world's
 seed; only an authorized round reset changes it.
 
+The standalone mod also has 26.3, 26.4, and 26.4.1 builds. This deployment
+bundle and its forwarding dependencies remain pinned to 26.2.
+See [COMPATIBILITY.md](COMPATIBILITY.md).
+
 ## Start
 
 Install Docker Engine with the Compose v2 plugin (or Docker Desktop) and Python 3
@@ -78,6 +82,12 @@ authentication is enabled. Automatic fallback to an arbitrary backend is
 disabled so failed transfers cannot send players to a used or resetting world.
 
 ## Data and reset behavior
+
+The supervisor sets `pause-when-empty-seconds=0` on every backend. This keeps
+empty lobbies and standby worlds ticking so Velocity continues to see fresh
+heartbeats. A disconnect during the transfer countdown updates the expected
+roster. Once a match starts, a disconnected participant pauses it and the
+remaining players return to their pre-pause locations before play resumes.
 
 The Compose volume `death-swap_deathswap-data` retains all service data:
 

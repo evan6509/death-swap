@@ -1,7 +1,7 @@
 # Death Swap
 
-A server-side Fabric minigame for **Minecraft 26.2** and **Java 25**. Build traps,
-swap locations, and try to be the last player alive.
+A server-side Fabric minigame for **Minecraft 26.2, 26.3, 26.4, or 26.4.1**
+and **Java 25**. Build traps, swap locations, and try to be the last player alive.
 
 For automatic fresh-seed rounds like Linked Hardcore, use the included
 [Docker setup](docs/DOCKER.md): one proxy, two or more backend servers, and one
@@ -12,11 +12,24 @@ arrives and the start countdown finishes. Each fresh round starts with new
 player data and inventory. The single-server instructions below retain the
 ordinary elimination/last-survivor mode.
 
-Install `death-swap-VERSION+mc26.2.jar` from
-[Releases](https://github.com/evan6509/death-swap/releases) and Fabric API `0.154.2+26.2` on a Fabric
+Install `death-swap-1.0.0+mc26.2.jar` from
+[release v1.0.0](https://github.com/evan6509/death-swap/releases/tag/v1.0.0) and Fabric API `0.154.2+26.2` on a Fabric
 server with Loader `0.19.3` or newer. Players can connect without installing
 Death Swap on their clients. For a singleplayer/LAN world, install the mod and
 Fabric API on the host. A match needs at least two players.
+
+For development builds, use the JAR matching your exact server and client version.
+Install one Death Swap JAR and the corresponding Fabric API in the server's `mods` folder.
+
+| Minecraft | JAR suffix | Fabric API | Minimum Fabric Loader |
+| --- | --- | --- | --- |
+| 26.2 | `+mc26.2.jar` | `0.154.2+26.2` | `0.19.3` |
+| 26.3 | `+mc26.3.jar` | `0.165.0+26.3` | `0.19.3` |
+| 26.4 | `+mc26.4.jar` | `0.169.4+26.4` | `0.20.1` |
+| 26.4.1 | `+mc26.4.1.jar` | `0.170.1+26.4.1` | `0.20.1` |
+
+The published v1.0.0 downloads and Docker deployment remain on 26.2.
+See [compatibility evidence](docs/COMPATIBILITY.md).
 
 ## Playing
 
@@ -49,13 +62,15 @@ Players keep their own inventory, health, hunger, and effects when swapping.
 Swaps wake sleeping players before capturing destination positions, dismount
 players, reset movement and accumulated fall distance, and preserve dangerous
 destinations. Teleport failure stops the match after
-attempting to restore the original positions. If a player is transferring
-dimensions, the swap waits for that transfer to finish.
+attempting to restore the players whose moves were attempted. A due swap waits
+for dimension changes and End credits to finish. A forced swap reports failure
+while waiting. A successful swap clears pending portal travel from the old position.
 
 The mod restores players it placed in spectator to survival when a match ends
 or stops. Offline players recover on their next join. Recovery is recorded in
-the world's `deathswap-spectators.txt`, so it also works after a restart. Matches
-themselves do not resume after a restart.
+the world's `deathswap-spectators.txt`. The mod saves the group together and
+keeps each record until the restored mode is verified in that player's saved
+data. Matches themselves do not resume after a restart.
 
 ## Commands
 
@@ -84,14 +99,31 @@ The repository includes the Gradle wrapper; a separate Gradle installation is
 not required.
 
 ```sh
-./gradlew --no-daemon build runGametest
-python3 scripts/verify_mod_jar.py
+# Export JAVA_HOME pointing to your JDK 25 installation first.
+# Build 26.2 first because its clean removes the entire build/ tree.
+(
+set -e
+for target in 26.2 26.3 26.4 26.4.1; do
+    export DEATHSWAP_MINECRAFT="$target"
+    ./gradlew --no-daemon --max-workers=1 --project-cache-dir ".gradle/$target" clean build runGametest
+    python3 scripts/verify_mod_jar.py
+    python3 -m unittest discover -s scripts -p 'test_*.py' -v
+done
 python3 scripts/verify_proxy_jar.py
 python3 docker/test_runtime.py
+sh -n docker/entrypoint.sh
+)
 ```
 
-The distributable is `build/libs/death-swap-1.0.0+mc26.2.jar`. Do not install the
-sources JAR. The build runs standalone match-rule and spectator-recovery
+See [local validation results](docs/COMPATIBILITY.md#local-validation-2026-12-27).
+
+The default local distributable is `build/libs/death-swap-1.0.0+mc26.2.jar`.
+For a single target, set `DEATHSWAP_MINECRAFT` for both Gradle and JAR verification.
+For example, `DEATHSWAP_MINECRAFT=26.4` selects Minecraft 26.4 and writes
+`build/26.4/libs/death-swap-1.0.0+mc26.4.jar`. Each non-default target isolates
+its GameTest world, reports, resources, and compiled classes under `build/TARGET/`.
+Only the four exact versions above are accepted.
+Do not install the sources JAR. The build runs standalone match-rule and spectator-recovery
 checks. GameTests exercise real server players over mock network connections,
 including location snapshots, dimensions, inventories, timers, elimination,
 recovery, managed-round arrivals, disconnect pauses, resets, restart handling,
@@ -117,11 +149,31 @@ workflow runs build, test, verify, and stage downloads without publishing.
 
 ## Releases and downloads
 
-Download from [GitHub Releases](https://github.com/evan6509/death-swap/releases):
+The current published release is [v1.0.0](https://github.com/evan6509/death-swap/releases/tag/v1.0.0),
+published **2026-10-19** from commit `b3f3fa42fdd7949b5257ff81c1c8f1d08266f208`.
+Its uploaded assets are:
+
+- [death-swap-1.0.0+mc26.2.jar](https://github.com/evan6509/death-swap/releases/download/v1.0.0/death-swap-1.0.0%2Bmc26.2.jar)
+- [death-swap-proxy-1.0.0.jar](https://github.com/evan6509/death-swap/releases/download/v1.0.0/death-swap-proxy-1.0.0.jar)
+- [death-swap-docker-1.0.0+mc26.2.zip](https://github.com/evan6509/death-swap/releases/download/v1.0.0/death-swap-docker-1.0.0%2Bmc26.2.zip)
+- [CHANGELOG.md](https://github.com/evan6509/death-swap/releases/download/v1.0.0/CHANGELOG.md)
+- [SHA256SUMS](https://github.com/evan6509/death-swap/releases/download/v1.0.0/SHA256SUMS)
+
+`codex/development` includes unreleased reset-replay timestamp and round-start
+transfer-race fixes after that release. Its checked-in `mod_version` remains
+`1.0.0`, so a local build's filename alone does not identify the published bytes.
+The release targets Minecraft **26.2**. The separate **26.3**, **26.4**, and
+**26.4.1** builds on this branch are unreleased. The automated checks described above
+do not establish connected-client play or a running Docker deployment.
+
+Choose the appropriate artifact (where `VERSION` is the release version):
 
 - `death-swap-VERSION+mc26.2.jar`: install in the Fabric server's `mods` folder
   alongside Fabric API. This Java 25 JAR is independent of the host OS/CPU;
   players need no client mod. Do not install a sources JAR.
+- `death-swap-VERSION+mc26.3.jar`, `death-swap-VERSION+mc26.4.jar`, and
+  `death-swap-VERSION+mc26.4.1.jar` are the standalone builds for the other
+  Minecraft versions in the table above.
 - `death-swap-proxy-VERSION.jar`: matching Java 25 Velocity 4.0 controller for
   fresh-world networks. It requires the matching mod and reset supervisor;
   use the Docker bundle for the complete setup.
@@ -131,16 +183,17 @@ Download from [GitHub Releases](https://github.com/evan6509/death-swap/releases)
   set a private forwarding secret and accept the EULA, then follow
   [docs/DOCKER.md](docs/DOCKER.md). Docker builds the matching version and fetches
   server dependencies; no container image is published. Use a host supporting
-  the Java 25 base image and Docker Compose v2.
+  the Java 25 base image, Docker Compose v2, and Python 3 for the host-side helper.
 - `CHANGELOG.md` and `SHA256SUMS`: linked changes since the previous applicable
   stable release, installation requirements, source commit, and SHA-256 checksums.
 
-The first automatic tag is `v1.0.0` when no versions are reserved. Each new
+The initial automatic release was `v1.0.0`. When no versions are reserved,
+numbering starts at the checked-in `mod_version`. Each new
 commit gets the next patch above all existing numeric `vMAJOR.MINOR.PATCH`
 tags/releases, including drafts. Raising `mod_version` above that history starts
 that requested version. Rerunning the same commit reuses its existing release
 or unfinished tag/draft; published assets and tags are never overwritten.
-Published-release retries download the existing assets, compare the three build
+Published-release retries download the existing assets, compare the six build
 deliverables byte for byte, and verify the published checksum manifest, notes,
 JAR metadata, and ZIP contents. Verification failures leave the release unchanged
 and fail the run; they do not silently accept matching asset names.
@@ -148,8 +201,8 @@ API failures stop the workflow rather than resetting numbering.
 
 Main release runs hold one queue from version selection through publication
 (using GitHub's `queue: max`, up to 100 waiting runs). Each checks out the exact
-triggering SHA, builds and tests with its selected version, creates an unpublished
-draft, uploads assets, downloads them again, checks their exact bytes, checksum
+triggering SHA, builds and tests all four Minecraft targets with its selected
+version, creates an unpublished draft, uploads assets, downloads them again, checks their exact bytes, checksum
 manifest, JAR metadata, and deployment ZIP contents, and then publishes. A failed
 verification leaves the draft unpublished for inspection/retry. Older retries
 cannot promote themselves over a newer stable release as Latest; only a release
@@ -173,8 +226,10 @@ python3 scripts/verify_release_assets.py build/release
 ```
 
 Use the same `DEATHSWAP_VERSION` for build, verification, and packaging when
-checking an overridden version. Packaging requires an empty `build/release`
-directory. Local validation does not establish a successful GitHub Actions run,
-published release, connected-client gameplay, or running Docker deployment.
+checking an overridden version. Packaging requires all four target builds and an
+empty `build/release` directory. It stages four mod JARs, one shared proxy JAR,
+and the existing 26.2 Docker source ZIP. Local validation does not
+establish a successful GitHub Actions run, published release, connected-client
+gameplay, or running Docker deployment.
 
 License: MIT.

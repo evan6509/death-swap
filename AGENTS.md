@@ -1,6 +1,7 @@
 # Death Swap development
 
-- Target Minecraft 26.2, Fabric, and Java 25.
+- Target Minecraft 26.2 (default), 26.3, 26.4, and 26.4.1, Fabric, and Java 25.
+- Build targets sequentially in that order with separate project caches. Set `DEATHSWAP_MINECRAFT` to the exact version for Gradle and JAR verification. Keep Docker on 26.2.
 - Use `codex/development` as the long-lived working branch, matching the user's other repositories.
 - Commit routine implementation and fixes on `codex/development`; propose integration through a reviewed pull request into `main`.
 - Do not merge into, push directly to, or publish from `main` without explicit user approval.

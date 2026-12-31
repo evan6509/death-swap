@@ -1,22 +1,39 @@
 plugins {
-    id 'net.fabricmc.fabric-loom' version '1.17.14'
+    id 'net.fabricmc.fabric-loom' version '1.20.2'
 }
 
+// Keep 26.2 as the default, including the existing Docker/release path.
+ext.minecraftTarget = System.getenv('DEATHSWAP_MINECRAFT') ?: project.minecraft_version
+def targets = [
+    '26.2': [api: project.fabric_version, loader: project.loader_version, commands: 'mc26.2'],
+    '26.3': [api: project.fabric_version_26_3, loader: project.loader_version, commands: 'mc26.2'],
+    '26.4': [api: project.fabric_version_26_4, loader: project.loader_version_26_4, commands: 'mc26.4'],
+    '26.4.1': [api: project.fabric_version_26_4_1, loader: project.loader_version_26_4, commands: 'mc26.4'],
+]
+def target = targets[minecraftTarget]
+if (target == null) {
+    throw new GradleException("Unsupported Minecraft target: ${minecraftTarget}")
+}
+if (minecraftTarget != '26.2') {
+    layout.buildDirectory = file("build/${minecraftTarget}")
+}
 ext.releaseVersion = System.getenv('DEATHSWAP_VERSION') ?: project.mod_version
-version = "${releaseVersion}+mc${project.minecraft_version}"
+version = "${releaseVersion}+mc${minecraftTarget}"
 group = 'com.deathswap'
 base { archivesName = 'death-swap' }
 
 repositories { mavenCentral() }
 dependencies {
-    minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    minecraft "com.mojang:minecraft:${minecraftTarget}"
+    implementation "net.fabricmc:fabric-loader:${target.loader}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${target.api}"
 }
 
 processResources {
-    inputs.property 'version', project.version
-    filesMatching('fabric.mod.json') { expand version: project.version }
+    def metadata = [version: project.version, minecraft: minecraftTarget,
+                    fabricLoader: target.loader, fabricApi: target.api.split('\\+')[0]]
+    inputs.properties metadata
+    filesMatching('fabric.mod.json') { expand metadata }
 }
 
 java {
@@ -36,7 +53,10 @@ check.dependsOn rulesTest
 tasks.named('test') { enabled = false }
 
 sourceSets {
+    // 26.4 split command parsing and suggestions into separate server APIs.
+    main.java.srcDir "src/${target.commands}/main/java"
     gametest {
+        java.srcDir "src/${target.commands}/gametest/java"
         compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
         runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
     }
@@ -51,9 +71,10 @@ loom {
             server()
             name 'Death Swap Game Tests'
             source sourceSets.gametest
+            programArg '--port=0'
             vmArg '-Dfabric-api.gametest'
             vmArg "-Dfabric-api.gametest.report-file=${layout.buildDirectory.get()}/gametest-results.xml"
-            runDir 'build/gametest'
+            runDir "${layout.buildDirectory.get()}/gametest"
         }
     }
 }

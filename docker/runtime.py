@@ -331,6 +331,8 @@ class BackendSupervisor:
             "level-name": "world", "level-seed": str(identity["seed"]),
             "gamemode": "survival", "hardcore": "false", "force-gamemode": "true",
             "enforce-secure-profile": "false", "enable-rcon": "false",
+            # Fabric end-tick heartbeats must run even on idle standby worlds.
+            "pause-when-empty-seconds": "0",
             "max-players": str(self.config.max_players),
         }
         preserved = [line for line in lines if line.split("=", 1)[0].strip() not in overrides]

@@ -8,7 +8,7 @@ import sys
 
 from deployment_archive import verify_archive
 from release_version import parse_version, properties
-from verify_mod_jar import verify as verify_mod
+from verify_mod_jar import TARGETS, verify as verify_mod
 from verify_proxy_jar import verify as verify_velocity
 
 
@@ -35,10 +35,10 @@ def verify(directory, version=None):
     parse_version(version)
     full_version = f"{version}+mc{props['minecraft_version']}"
     directory = Path(directory)
-    mod_name = f"death-swap-{full_version}.jar"
     plugin_name = f"death-swap-proxy-{version}.jar"
     docker_name = f"death-swap-docker-{full_version}.zip"
-    expected = {mod_name, plugin_name, docker_name}
+    expected = {f"death-swap-{version}+mc{target}.jar" for target in TARGETS}
+    expected.update({plugin_name, docker_name})
     present = {path.name for path in directory.iterdir()}
     if not expected <= present or present - expected - {"CHANGELOG.md", "SHA256SUMS"}:
         raise ValueError(f"Expected exact release assets {sorted(expected)}; found {sorted(present)}")
@@ -46,10 +46,10 @@ def verify(directory, version=None):
         if not {"CHANGELOG.md", "SHA256SUMS"} <= present or not (directory / "CHANGELOG.md").stat().st_size:
             raise ValueError("Missing release notes or checksums")
         verify_checksums(directory)
-    mod, metadata = verify_mod(directory, version)
+    mods = [verify_mod(directory, version, minecraft=target) for target in TARGETS]
     plugin, _ = verify_velocity(directory, version)
     deployment = verify_archive(directory / docker_name, version)
-    return [mod, plugin, deployment], metadata
+    return [*(jar for jar, _ in mods), plugin, deployment], mods[0][1]
 
 
 def main():

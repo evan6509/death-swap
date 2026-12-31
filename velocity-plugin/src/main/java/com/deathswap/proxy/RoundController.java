@@ -64,7 +64,9 @@ final class RoundController {
                 "activate", state.activeRoundId, List.of());
             return;
         }
-        if ("ended".equals(active.state) && BackendStatus.uuid(active.endedRoundId)
+        reconcileCountdown(state.activeServer, state.activeGeneration, state.activeRoundId, state.activeCommandId);
+        if ("ended".equals(active.state) && state.activeRoundId.equals(active.roundId)
+            && state.activeCommandId.equals(active.commandId) && BackendStatus.uuid(active.endedRoundId)
             && active.endedRoundId.equals(active.roundId)
             && !active.endedRoundId.equals(state.lastEndedRoundId)) {
             State next = state.copy();
@@ -95,7 +97,7 @@ final class RoundController {
             return Optional.empty();
         }
         BackendStatus active = matching(state.activeServer, state.activeGeneration);
-        if (active != null && state.activeCommandId.equals(active.commandId)
+        if (active != null && state.activeRoundId.equals(active.roundId) && state.activeCommandId.equals(active.commandId)
             && Set.of("waiting", "running", "ended", "prepared").contains(active.state)) {
             return Optional.of(state.activeServer);
         }
@@ -133,7 +135,8 @@ final class RoundController {
     private void advanceTransfer() throws IOException {
         Transfer t = state.transfer;
         if ("resetting".equals(t.phase)) {
-            advanceReset(t);
+            reconcileCountdown(t.destination, t.destinationGeneration, t.roundId, t.commandId);
+            advanceReset(state.transfer);
             return;
         }
         BackendStatus source = matching(t.source, t.sourceGeneration);
@@ -166,10 +169,17 @@ final class RoundController {
         }
         if ("preparing".equals(t.phase)) {
             writeControl(t.destination, t.destinationGeneration, t.commandId, "prepare", t.roundId, t.participants);
-            if (!t.commandId.equals(destination.commandId) || !t.roundId.equals(destination.roundId)
-                || !Set.of("prepared", "running", "waiting", "ended").contains(destination.state)) return;
+            // A cached prepared heartbeat can race start. The backend owns a finalized round's roster.
+            boolean finalized = t.roundId.equals(destination.roundId) && BackendStatus.uuid(destination.commandId)
+                && Set.of("running", "waiting", "ended").contains(destination.state);
+            if (!finalized && (!t.commandId.equals(destination.commandId) || !t.roundId.equals(destination.roundId)
+                || !"prepared".equals(destination.state))) return;
             State next = state.copy();
             next.transfer.phase = "connecting";
+            if (finalized) {
+                next.transfer.commandId = destination.commandId;
+                next.transfer.participants = new ArrayList<>(destination.participants);
+            }
             commit(next);
             t = state.transfer;
         }
@@ -188,8 +198,50 @@ final class RoundController {
         State next = state.copy();
         next.transfer.phase = "resetting";
         next.transfer.resetRequestId = id();
+        next.transfer.resetRequestedAt = clock.getAsLong();
         commit(next);
         writeReset(state.transfer);
+    }
+
+    // Source reset and destination countdown progress independently. Keep routing
+    // under the acknowledged command until the backend accepts the smaller roster.
+    private void reconcileCountdown(String server, String generation, String round, String command) throws IOException {
+        BackendStatus status = matching(server, generation);
+        if (status == null || !round.equals(status.roundId)) return;
+        Control pending = state.pendingRoster;
+        boolean prepared = "prepared".equals(status.state);
+        if (!prepared && !Set.of("waiting", "running", "ended").contains(status.state)) return;
+        if (pending != null && pending.commandId().equals(status.commandId)) {
+            State next = state.copy();
+            next.pendingRoster = null;
+            if (next.transfer == null) next.activeCommandId = status.commandId;
+            else {
+                next.transfer.commandId = status.commandId;
+                next.transfer.participants = new ArrayList<>(status.participants);
+            }
+            commit(next);
+            pending = null;
+        } else if (!command.equals(status.commandId)) return;
+        if (!prepared) {
+            // The backend finalized the old command between our poll and write.
+            if (pending != null) {
+                State next = state.copy();
+                next.pendingRoster = null;
+                commit(next);
+            }
+            return;
+        }
+        if (pending == null) {
+            Set<UUID> online = connections.onlinePlayers();
+            List<String> roster = status.participants.stream().filter(id -> online.contains(UUID.fromString(id))).toList();
+            if (roster.size() == status.participants.size()) return;
+            State next = state.copy();
+            pending = new Control(1, config.backendServers.get(server).serverId, generation, id(),
+                "prepare", round, roster, config.swapIntervalSeconds);
+            next.pendingRoster = pending;
+            commit(next);
+        }
+        JsonFiles.write(config.controlFile(server), pending);
     }
 
     private void advanceReset(Transfer t) throws IOException {
@@ -300,8 +352,23 @@ final class RoundController {
     }
 
     private void writeReset(Transfer t) throws IOException {
+        if (t.resetRequestedAt == null) {
+            // Upgrade an in-flight transaction without invalidating an existing supervisor receipt.
+            long requestedAt = clock.getAsLong();
+            if (Files.exists(config.resetFile(t.source))) {
+                Reset pending = JsonFiles.read(config.resetFile(t.source), Reset.class);
+                if (pending.schemaVersion() != 1 || !config.backendServers.get(t.source).serverId.equals(pending.serverId())
+                    || !t.sourceGeneration.equals(pending.generationId()) || !t.resetRequestId.equals(pending.requestId())
+                    || pending.requestedAt() < 0) throw new IOException("Pending reset does not match transfer transaction");
+                requestedAt = pending.requestedAt();
+            }
+            State next = state.copy();
+            next.transfer.resetRequestedAt = requestedAt;
+            commit(next);
+            t = state.transfer;
+        }
         JsonFiles.write(config.resetFile(t.source), new Reset(1, config.backendServers.get(t.source).serverId,
-            t.sourceGeneration, t.resetRequestId, clock.getAsLong()));
+            t.sourceGeneration, t.resetRequestId, t.resetRequestedAt));
     }
 
     private void commit(State next) throws IOException {
@@ -318,13 +385,30 @@ final class RoundController {
                 || !state.usedGenerations.contains(entry.getValue())) throw new IOException("Invalid retired generation identity");
         }
         if (state.activeServer == null) {
-            if (state.transfer != null || state.activeGeneration != null) throw new IOException("Invalid active backend state");
+            if (state.transfer != null || state.activeGeneration != null || state.pendingRoster != null) {
+                throw new IOException("Invalid active backend state");
+            }
             return;
         }
         if (!config.backendServers.containsKey(state.activeServer) || !BackendStatus.uuid(state.activeGeneration)
             || !BackendStatus.uuid(state.activeCommandId) || !BackendStatus.uuid(state.activeRoundId)
             || !state.usedGenerations.contains(state.activeGeneration)) throw new IOException("Invalid active backend identity");
         Transfer t = state.transfer;
+        Control pending = state.pendingRoster;
+        if (pending != null) {
+            var backend = config.backendServers.get(t == null ? state.activeServer : t.destination);
+            if (backend == null || t != null && !"resetting".equals(t.phase)
+                || pending.schemaVersion() != 1 || !backend.serverId.equals(pending.serverId())
+                || !"prepare".equals(pending.action()) || !BackendStatus.uuid(pending.commandId())
+                || pending.commandId().equals(t == null ? state.activeCommandId : t.commandId)
+                || !java.util.Objects.equals(t == null ? state.activeGeneration : t.destinationGeneration, pending.generationId())
+                || !java.util.Objects.equals(t == null ? state.activeRoundId : t.roundId, pending.roundId())
+                || pending.participants() == null || !pending.participants().stream().allMatch(BackendStatus::uuid)
+                || new HashSet<>(pending.participants()).size() != pending.participants().size()
+                || pending.swapIntervalSeconds() < 10 || pending.swapIntervalSeconds() > 86400) {
+                throw new IOException("Invalid pending roster update");
+            }
+        }
         if (t == null) return;
         if (!state.activeServer.equals(t.source) || !state.activeGeneration.equals(t.sourceGeneration)
             || !BackendStatus.uuid(t.sourceEndedRoundId) || !BackendStatus.uuid(t.roundId)
@@ -337,7 +421,8 @@ final class RoundController {
             || !BackendStatus.uuid(t.destinationGeneration) || !BackendStatus.uuid(t.commandId)
             || !state.usedGenerations.contains(t.destinationGeneration))) throw new IOException("Invalid reserved destination");
         if ((t.destination == null && !"waiting".equals(t.phase))
-            || ("resetting".equals(t.phase) && !BackendStatus.uuid(t.resetRequestId))) {
+            || ("resetting".equals(t.phase) && !BackendStatus.uuid(t.resetRequestId))
+            || t.resetRequestedAt != null && t.resetRequestedAt < 0) {
             throw new IOException("Invalid transaction phase");
         }
     }
@@ -359,6 +444,7 @@ final class RoundController {
         Set<String> usedGenerations = new LinkedHashSet<>();
         Map<String, String> retiredGenerations = new LinkedHashMap<>();
         Transfer transfer;
+        Control pendingRoster;
 
         State copy() {
             State copy = new State();
@@ -370,6 +456,7 @@ final class RoundController {
             copy.usedGenerations = new LinkedHashSet<>(usedGenerations);
             copy.retiredGenerations = new LinkedHashMap<>(retiredGenerations);
             copy.transfer = transfer == null ? null : transfer.copy();
+            copy.pendingRoster = pendingRoster;
             return copy;
         }
     }
@@ -385,6 +472,7 @@ final class RoundController {
         List<String> participants = new ArrayList<>();
         String phase;
         String resetRequestId;
+        Long resetRequestedAt;
 
         Transfer copy() {
             Transfer copy = new Transfer();
@@ -398,6 +486,7 @@ final class RoundController {
             copy.participants = new ArrayList<>(participants);
             copy.phase = phase;
             copy.resetRequestId = resetRequestId;
+            copy.resetRequestedAt = resetRequestedAt;
             return copy;
         }
     }
