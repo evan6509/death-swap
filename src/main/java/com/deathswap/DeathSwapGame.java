@@ -1,6 +1,9 @@
 package com.deathswap;
 
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.GameType;
@@ -11,8 +14,6 @@ import java.util.Collection;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.LinkedHashSet;
-import java.util.Set;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
@@ -68,19 +69,34 @@ final class DeathSwapGame {
     void setManagedStatus(String value) { managedStatus = value; }
     boolean isActiveParticipant(UUID player) { return match != null && match.isAlive(player); }
 
+    static boolean connected(ServerPlayer player) {
+        return player != null && player.connection != null && player.connection.player == player
+                && player.connection.isAcceptingMessages();
+    }
+
+    static boolean transferring(ServerPlayer player) {
+        // The first End exit removes a healthy player until the credits are dismissed.
+        return player.isChangingDimension() || player.wonGame
+                || player.getRemovalReason() == Entity.RemovalReason.CHANGED_DIMENSION;
+    }
+
     void setInterval(int seconds) {
         if (running()) throw new IllegalStateException("Stop the match before changing its interval.");
         if (seconds < 10 || seconds > 86400) throw new IllegalArgumentException("Use 10 to 86400 seconds.");
         intervalSeconds = seconds;
     }
 
-    void start(Collection<ServerPlayer> players) {
+    boolean start(Collection<ServerPlayer> players) {
         if (running()) throw new IllegalStateException("A Death Swap match is already running.");
         for (var player : players) {
-            if (!player.isAlive() || player.gameMode() != GameType.SURVIVAL) {
+            if (!connected(player) || !player.isAlive() || player.gameMode() != GameType.SURVIVAL) {
+                if (managedNetwork) return false;
                 throw new IllegalArgumentException("Every participant must be alive and in survival mode.");
             }
-            if (player.isChangingDimension()) throw new IllegalStateException("Wait for players to finish changing dimensions.");
+            if (transferring(player)) {
+                if (managedNetwork) return false;
+                throw new IllegalStateException("Wait for players to finish changing dimensions.");
+            }
             if (recovery.contains(player.getUUID())) {
                 throw new IllegalStateException("Spectator recovery is still pending for " + player.getName().getString());
             }
@@ -91,6 +107,7 @@ final class DeathSwapGame {
         match = next;
         paused = false;
         broadcast("Started with " + players.size() + " players. Swaps every " + intervalSeconds + " seconds.");
+        return true;
     }
 
     void eliminate(ServerPlayer player, String reason) {
@@ -102,7 +119,7 @@ final class DeathSwapGame {
 
     void disconnected(ServerPlayer player) {
         if (match == null || !match.eliminate(player.getUUID())) return;
-        // Fabric forbids packet sends during DISCONNECT. Notify after vanilla removes the player.
+        // Announce after vanilla finishes removing the connection.
         pendingAnnouncements.add(player.getName().getString() + " was eliminated (disconnected).");
     }
 
@@ -118,11 +135,11 @@ final class DeathSwapGame {
         if (match == null || paused) return;
         for (String announcement : pendingAnnouncements) broadcast(announcement);
         pendingAnnouncements.clear();
-        if (!managedNetwork) reconcile();
-        if (finishIfNeeded()) return;
+        reconcile();
+        if (paused || finishIfNeeded()) return;
         int previousSeconds = match.secondsRemaining();
         if (match.tick()) {
-            swapNow();
+            trySwap();
         } else if (match.secondsRemaining() != previousSeconds && match.secondsRemaining() <= 10) {
             broadcast("Swap in " + match.secondsRemaining() + "...");
         }
@@ -131,37 +148,51 @@ final class DeathSwapGame {
     void swapNow() {
         if (match == null) throw new IllegalStateException("No Death Swap match is running.");
         if (paused) throw new IllegalStateException("Death Swap round is paused while players reconnect or transfer.");
-        if (!managedNetwork) reconcile();
-        if (finishIfNeeded()) return;
-        var players = match.alive().stream().map(lookup).toList();
-        // Wait for an in-progress vanilla dimension transfer before taking snapshots.
-        if (players.stream().anyMatch(p -> p == null || p.isChangingDimension()
-                || !p.isAlive() || p.gameMode() != GameType.SURVIVAL)) {
+        reconcile();
+        if (!paused && !match.finished() && match.alive().stream().map(lookup).anyMatch(p -> connected(p) && transferring(p))) {
             match.requestSwap();
-            return;
+            throw new IllegalStateException("Swap deferred until dimension transfer completes.");
         }
+        // A command between two deaths must never resolve the winner early.
+        if (paused || match.finished() || !trySwap()) {
+            throw new IllegalStateException("Swap did not complete. Check match status and player transfers.");
+        }
+    }
+
+    private boolean trySwap() {
+        var players = match.alive().stream().map(lookup).toList();
+        if (players.stream().anyMatch(p -> !connected(p) || transferring(p) || !p.isAlive() || p.gameMode() != GameType.SURVIVAL)) return false;
         try {
-            PlayerSwapper.swap(players, match.destinations(random));
+            if (!PlayerSwapper.swap(players, match.destinations(random))) {
+                reconcile();
+                return false;
+            }
             match.swapped();
             broadcast("Swapped! Next swap in " + intervalSeconds + " seconds.");
+            return true;
         } catch (RuntimeException e) {
             DeathSwapMod.LOGGER.error("Death Swap teleport failed", e);
             if (managedNetwork) {
                 swapFailed = paused = true;
                 broadcast("Swap failed. Round paused for operator recovery with /deathswap retry.");
-                return;
+                return false;
             }
             stop("Match stopped because a teleport failed.");
+            return false;
         }
     }
 
     private void reconcile() {
         for (UUID id : match.alive()) {
             ServerPlayer player = lookup.apply(id);
-            if (player == null) {
+            if (!connected(player)) {
+                if (managedNetwork) {
+                    paused = true;
+                    return;
+                }
                 match.eliminate(id);
                 broadcast(names.get(id) + " was eliminated (disconnected).");
-            } else if (!player.isAlive() || player.gameMode() != GameType.SURVIVAL) {
+            } else if (!managedNetwork && !transferring(player) && (!player.isAlive() || player.gameMode() != GameType.SURVIVAL)) {
                 eliminate(player, player.isAlive() ? "left survival mode" : "died");
             }
         }
@@ -193,25 +224,26 @@ final class DeathSwapGame {
                 + ". Next swap in " + match.secondsRemaining() + " seconds. Swaps: " + match.swaps() + ".";
     }
 
-    boolean spectate(ServerPlayer player) { return spectate(List.of(player)); }
+    void spectate(ServerPlayer player) {
+        if (!spectateAll(List.of(player)) && connected(player))
+            player.connection.disconnect(Component.literal("Cannot enforce spectator mode. Contact an operator."));
+    }
 
-    boolean spectate(Collection<ServerPlayer> players) {
-        var missing = new LinkedHashSet<UUID>();
-        for (var player : players) if (!recovery.contains(player.getUUID())) missing.add(player.getUUID());
-        if (!missing.isEmpty() && System.nanoTime() - retryJournalAt >= 0) {
-            try { recovery.update(missing, Set.of()); }
-            catch (IOException e) { journalFailure(e); }
+    boolean spectateAll(Collection<ServerPlayer> players) {
+        if (players.isEmpty()) return true;
+        if (System.nanoTime() - retryJournalAt < 0 && players.stream().anyMatch(p -> !recovery.contains(p.getUUID())))
+            return false;
+        try {
+            // Persist the entire cohort before changing any mode.
+            recovery.addAll(players.stream().map(ServerPlayer::getUUID).toList());
+        } catch (IOException e) {
+            journalFailure(e);
+            return false;
         }
-        boolean held = true;
         for (var player : players) {
-            boolean recorded = recovery.contains(player.getUUID());
-            if (recorded && !player.isSpectator()) player.setGameMode(GameType.SPECTATOR);
-            if (!recorded || !player.isSpectator()) {
-                held = false;
-                player.connection.disconnect(Component.literal("Death Swap cannot enforce spectator mode. Contact an operator."));
-            }
+            if (player.gameMode() != GameType.SPECTATOR) player.setGameMode(GameType.SPECTATOR);
         }
-        return held;
+        return players.stream().allMatch(p -> p.gameMode() == GameType.SPECTATOR);
     }
 
     private void journalFailure(IOException error) {
@@ -221,30 +253,40 @@ final class DeathSwapGame {
 
     void restore(ServerPlayer player) { restorePlayers(List.of(player)); }
 
-    private boolean restorePlayers(Collection<ServerPlayer> players) { return restorePlayers(players, false); }
-
-    boolean releasePlayers(Collection<ServerPlayer> players) { return restorePlayers(players, true); }
-
-    private boolean restorePlayers(Collection<ServerPlayer> players, boolean together) {
-        var restored = new LinkedHashSet<UUID>();
-        boolean ready = true;
-        for (var player : players) {
-            if (!player.isAlive() || !recovery.contains(player.getUUID())) continue;
-            if (System.nanoTime() - retryJournalAt < 0) return false;
-            boolean restoring = player.isSpectator() || managedNetwork;
-            if (restoring && player.gameMode() != GameType.SURVIVAL) player.setGameMode(GameType.SURVIVAL);
-            if (restoring && player.gameMode() != GameType.SURVIVAL) ready = false;
-            else restored.add(player.getUUID());
+    boolean restorePlayers(Collection<ServerPlayer> players) {
+        var pending = players.stream().filter(p -> recovery.contains(p.getUUID())).toList();
+        if (pending.isEmpty()) return true;
+        var restored = new ArrayList<ServerPlayer>();
+        for (var player : pending) {
+            if (!player.isAlive()) continue;
+            boolean requireSurvival = managedNetwork || player.isSpectator();
+            if (requireSurvival && player.gameMode() != GameType.SURVIVAL) player.setGameMode(GameType.SURVIVAL);
+            if (!requireSurvival || player.gameMode() == GameType.SURVIVAL) restored.add(player);
         }
-        // A managed group that cannot be released will immediately be held again.
-        if (!ready && together) return false;
-        if (!restored.isEmpty()) {
-            // Also save a delayed transition confirmed on a later tick.
-            savePlayers.run();
-            try { recovery.update(Set.of(), restored); }
-            catch (IOException e) { journalFailure(e); return false; }
+        if (restored.isEmpty() || managedNetwork && restored.size() != pending.size()) return false;
+        savePlayers.run();
+        // Vanilla logs individual save failures and returns normally. Only retire
+        // records whose corresponding .dat actually contains the restored mode.
+        var saved = restored.stream().filter(this::modeSaved).map(ServerPlayer::getUUID).toList();
+        try {
+            recovery.removeAll(saved);
+        } catch (IOException e) {
+            DeathSwapMod.LOGGER.error("Cannot clear spectator recovery", e);
+            return false;
         }
-        return ready;
+        return saved.size() == pending.size();
+    }
+
+    private boolean modeSaved(ServerPlayer player) {
+        var file = server.getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(player.getUUID() + ".dat");
+        try {
+            var data = NbtIo.readCompressed(file, NbtAccounter.create(64L << 20));
+            if (data.getIntOr("playerGameType", -1) == player.gameMode().getId()) return true;
+            DeathSwapMod.LOGGER.warn("Player mode was not saved for {}; keeping recovery", player.getUUID());
+        } catch (IOException | RuntimeException e) {
+            DeathSwapMod.LOGGER.error("Cannot verify saved mode for {}; keeping recovery", player.getUUID(), e);
+        }
+        return false;
     }
 
     private void broadcast(String text) {

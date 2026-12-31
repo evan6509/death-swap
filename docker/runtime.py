@@ -331,9 +331,10 @@ class BackendSupervisor:
         overrides = {
             "online-mode": "false", "server-port": "25565", "server-ip": "",
             "level-name": "world", "level-seed": str(identity["seed"]),
-            "pause-when-empty-seconds": "0",
             "gamemode": "survival", "hardcore": "false", "force-gamemode": "true",
             "enforce-secure-profile": "false", "enable-rcon": "false",
+            # Fabric end-tick heartbeats must run even on idle standby worlds.
+            "pause-when-empty-seconds": "0",
             "max-players": str(self.config.max_players),
         }
         preserved = [line for line in lines if line.split("=", 1)[0].strip() not in overrides]

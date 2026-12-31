@@ -6,7 +6,16 @@ from pathlib import Path
 import sys
 import zipfile
 
+from classfile import check_class
 from release_version import parse_version, properties
+
+
+PRODUCTION_CLASSES = {f"com/deathswap/proxy/{name}.class" for name in """
+    BackendStatus BuildVersion DeathSwapProxyPlugin DeathSwapProxyPlugin$1
+    DeathSwapProxyPlugin$VelocityConnections JsonFiles NetworkConfig NetworkConfig$Backend
+    RoundController RoundController$Connections RoundController$Control RoundController$Reset
+    RoundController$State RoundController$Transfer RoundController$Route
+""".split()}
 
 
 def verify(directory="velocity-plugin/build/libs", version=None):
@@ -23,8 +32,7 @@ def verify(directory="velocity-plugin/build/libs", version=None):
         if (metadata["id"] != "deathswap-network" or metadata["version"] != version
                 or metadata["main"] != "com.deathswap.proxy.DeathSwapProxyPlugin"):
             raise ValueError("Incorrect Velocity identity, embedded version, or entrypoint")
-        required = {"LICENSE", "com/deathswap/proxy/DeathSwapProxyPlugin.class",
-                    "com/deathswap/proxy/RoundController.class"}
+        required = {"LICENSE"} | PRODUCTION_CLASSES
         if not required <= set(names) or any(not archive.read(name) for name in required):
             raise ValueError("Missing or empty proxy production files")
         for name in names:
@@ -32,8 +40,7 @@ def verify(directory="velocity-plugin/build/libs", version=None):
                 raise ValueError("Test code or Minecraft classes in proxy")
             if name.endswith(".class"):
                 data = archive.read(name)
-                if data[:4] != b"\xca\xfe\xba\xbe" or int.from_bytes(data[6:8], "big") != 69:
-                    raise ValueError(f"Expected Java 25 bytecode: {name}")
+                check_class(name, data)
     return jar, metadata
 
 

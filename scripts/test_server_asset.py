@@ -9,6 +9,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from server_asset import FILENAME, server_assets
+from test_release_safety import fixture_class
 
 
 class ServerAssetTests(unittest.TestCase):
@@ -27,8 +28,7 @@ class ServerAssetTests(unittest.TestCase):
                     for entry in ("com/deathswap/DeathSwapPlugin", "com/deathswap/RegionPlatform"):
                         if defect == "adapter" and entry.endswith("RegionPlatform"):
                             continue
-                        header = bytes.fromhex("cafebabe00000045")
-                        jar.writestr(entry + ".class", b"fixture" if defect == "bytecode" else header + entry.encode())
+                        jar.writestr(entry + ".class", b"fixture" if defect == "bytecode" else fixture_class(entry + ".class"))
                 with self.subTest(defect=defect):
                     if defect is None:
                         self.assertEqual(server_assets(folder, "1.0.1"), [path])

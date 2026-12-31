@@ -124,10 +124,10 @@ final class LinkedRound {
     }
 
     private boolean swap(List<ServerPlayer> players) {
-        if (players.size() < 2 || players.stream().anyMatch(ServerPlayer::isChangingDimension)) return false;
+        if (players.size() < 2 || players.stream().anyMatch(DeathSwapGame::transferring)) return false;
         try {
             var ids = players.stream().map(ServerPlayer::getUUID).toList();
-            PlayerSwapper.swap(players, MatchRules.destinations(ids, random));
+            if (!PlayerSwapper.swap(players, MatchRules.destinations(ids, random))) return false;
         } catch (RuntimeException e) {
             failed = true;
             DeathSwapMod.LOGGER.error("Linked Death Swap teleport failed", e);

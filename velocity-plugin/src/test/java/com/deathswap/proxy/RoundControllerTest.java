@@ -493,6 +493,72 @@ class RoundControllerTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void countdownPrunesAfterTransferAcrossResetAndRestart(boolean alreadyReset) throws Exception {
+        UUID three = UUID.randomUUID();
+        connections.locations.put(three, "a");
+        prepareAndConnect();
+        for (var player : List.of(one, two, three)) connections.finish(player, true);
+        endRound();
+        controller.tick();
+        RoundController.Reset reset = JsonFiles.read(config.resetFile("a"), RoundController.Reset.class);
+        var original = control("b");
+        if (alreadyReset) acknowledgeReset(reset);
+        connections.locations.remove(three);
+        controller = new RoundController(config, stateFile, connections, () -> now);
+        controller.tick();
+        var update = control("b");
+        assertNotEquals(original.commandId(), update.commandId());
+        assertEquals(original.roundId(), update.roundId());
+        assertEquals(Set.of(one.toString(), two.toString()), Set.copyOf(update.participants()));
+        assertEquals("b", controller.route().orElseThrow());
+        Files.delete(config.controlFile("b"));
+        controller = new RoundController(config, stateFile, connections, () -> now);
+        controller.tick();
+        assertEquals(update, control("b"));
+        if (!alreadyReset) acknowledgeReset(reset);
+        assertEquals(reset, JsonFiles.read(config.resetFile("a"), RoundController.Reset.class));
+        acknowledgeDestination();
+        controller.tick();
+        assertNull(persisted().pendingRoster);
+        assertEquals(update.commandId(), persisted().activeCommandId);
+        writeStatus("b", "running", update.roundId(), update.commandId(), update.participants());
+        connections.locations.remove(one);
+        controller.tick();
+        assertEquals(update, control("b"));
+        assertEquals("b", controller.route().orElseThrow());
+    }
+
+    @Test
+    void countdownFinalizedUnderPreviousCommandWinsRace() throws Exception {
+        prepareAndConnect();
+        connections.finish(one, true);
+        connections.finish(two, true);
+        endRound();
+        controller.tick();
+        var original = control("b");
+        connections.locations.remove(two);
+        controller.tick();
+        assertNotNull(persisted().pendingRoster);
+        writeStatus("b", "running", original.roundId(), original.commandId(), original.participants());
+        controller = new RoundController(config, stateFile, connections, () -> now);
+        acknowledgeReset(JsonFiles.read(config.resetFile("a"), RoundController.Reset.class));
+        assertNull(persisted().pendingRoster);
+        assertEquals(original.commandId(), persisted().activeCommandId);
+        assertEquals("b", controller.route().orElseThrow());
+    }
+
+    private void acknowledgeReset(RoundController.Reset reset) throws Exception {
+        BackendStatus source = readStatus("a");
+        source.state = "resetting";
+        source.resetRequestId = reset.requestId();
+        source.resetRequestedAt = reset.requestedAt();
+        JsonFiles.write(config.statusFile("a"), source);
+        controller.tick();
+        assertNull(persisted().transfer);
+    }
+
     private void prepareAndConnect() throws Exception {
         endRound();
         controller.tick();

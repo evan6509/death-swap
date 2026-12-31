@@ -39,12 +39,12 @@ class CapacityTests(unittest.TestCase):
         supervisor.data_dir.mkdir(parents=True, exist_ok=True)
         # Replace even duplicate old backend limits, while retaining unrelated settings.
         properties_file = supervisor.data_dir / "server.properties"
-        properties_file.write_text("pause-when-empty-seconds=60\nmax-players=20\nmax-players=12\nmotd=Retained setting\n")
+        properties_file.write_text("pause-when-empty-seconds=60\npause-when-empty-seconds=10\nmax-players=20\nmax-players=12\nmotd=Retained setting\n")
         supervisor.prepare_server(supervisor.identity())
         properties = properties_file.read_text()
-        self.assertEqual(["0"], re.findall(r"^pause-when-empty-seconds=(.*)$", properties, re.MULTILINE))
         backend_limits = re.findall(r"^max-players=(\d+)$", properties, re.MULTILINE)
         self.assertEqual(1, len(backend_limits))
+        self.assertEqual(["0"], re.findall(r"^pause-when-empty-seconds=(.*)$", properties, re.MULTILINE))
         self.assertIn("motd=Retained setting\n", properties)
 
         proxy_config = runtime.RuntimeConfig.from_env({**env, "MODE": "proxy"})

@@ -1,5 +1,6 @@
 """Validate the server edition when preparing or checking a combined release."""
 import os
+from classfile import check_class
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -25,8 +26,7 @@ def server_assets(directory, version):
                 raise ValueError(f"Incorrect server plugin {key} in {path}")
         for name in names:
             if name.endswith(".class"):
-                data = archive.read(name)
-                if (data[:8] != bytes.fromhex("cafebabe00000045") or not name.startswith("com/deathswap/")
-                        or name[:-6].encode() not in data):
-                    raise ValueError(f"Invalid Java 25 class {name}")
+                if not name.startswith("com/deathswap/"):
+                    raise ValueError(f"Unexpected server class {name}")
+                check_class(name, archive.read(name))
     return [path]
